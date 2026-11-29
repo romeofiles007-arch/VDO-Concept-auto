@@ -69,10 +69,8 @@ if (autoTopic) {
   await requireBridge()
   let topics = []
   for (let attempt = 1; attempt <= 3 && !topics.length; attempt++) {
-    const result = await runJob({
-      agent: 'chatgpt', kind: 'prompt', label: 'คิดหัวข้อ + ให้คะแนน',
-      payload: { prompt: scoredTopicsPrompt(config, { avoid: done, seen }), newChat: true }, timeoutMs: 20 * 60_000,
-    }).catch((err) => ({ error: err }))
+    const result = await promptChatGPT(scoredTopicsPrompt(config, { avoid: done, seen }), 'คิดหัวข้อ + ให้คะแนน', { timeoutMs: 20 * 60_000 })
+      .then((text) => ({ text }), (err) => ({ error: err }))
     const doneSlugs = new Set(done.map(slugify))
     topics = parseScoredTopics(result?.text ?? '').filter((t) => !doneSlugs.has(slugify(t.title)))
     if (!topics.length) {
@@ -243,13 +241,68 @@ const lastLine = (text) =>
 const CHATGPT_DOWN_WAITS = [30, 60, 120, 240, 360]
 const waitText = (s) => (s < 60 ? `${s} วิ` : `${s / 60} นาที`)
 
+/**
+ * ChatGPT แจ้งเกินโควตา → ถามแท็บ Gemini เว็บแทนจนจบคลิปนี้ (ผู้ใช้ 29 พ.ย. 2026: "เจอลิมิต ให้สลับเป็น gemini เลย")
+ * ใช้ได้เฉพาะคำถามที่เริ่มแชตใหม่ — แชตต่อเนื่องของ ChatGPT ไม่มีใน Gemini
+ * Gemini เว็บล้มด้วย → ไม่สลับอีก ส่ง error ของ ChatGPT ให้ผู้เรียกตามเดิม
+ * var ไม่มีค่าเริ่มต้น (undefined = false) — ขั้นคิดหัวข้อเรียก promptChatGPT ก่อนถึงบรรทัดนี้:
+ * let ยังใช้ไม่ได้ (TDZ) และถ้าใส่ = false ไว้ บรรทัดนี้จะล้างค่าที่ขั้นคิดหัวข้อตั้งไว้
+ */
+var chatgptLimited // eslint-disable-line no-var
+var geminiFallbackDown // eslint-disable-line no-var
+
+async function promptChatGPT(prompt, label, { newChat = true, attachments, timeoutMs }) {
+  const canSwitch = newChat && !geminiFallbackDown
+  if (chatgptLimited && canSwitch) return askGeminiInstead(prompt, label, { attachments, timeoutMs })
+  try {
+    const result = await runJob({ agent: 'chatgpt', kind: 'prompt', payload: { prompt, newChat, ...(attachments?.length && { attachments }) }, timeoutMs, label })
+    return result?.text ?? ''
+  } catch (err) {
+    if (!/เกินโควตา/.test(err.message) || !canSwitch) throw err
+    chatgptLimited = true
+    console.warn(`   ${label}: ${err.message} — สลับไปใช้แท็บ Gemini เว็บแทนจนจบคลิปนี้`)
+    return askGeminiInstead(prompt, label, { attachments, timeoutMs }).catch((geminiErr) => {
+      geminiFallbackDown = true
+      throw new Error(`${err.message} · Gemini เว็บแทนไม่ได้: ${geminiErr.message}`)
+    })
+  }
+}
+
+async function askGeminiInstead(prompt, label, { attachments, timeoutMs }) {
+  if (attachments?.length) console.warn(`   ${label}: Gemini เว็บแนบรูปไม่ได้ — ส่งเฉพาะข้อความ`)
+  return geminiWeb().ask(prompt, { label: `${label} (Gemini แทน ChatGPT)`, ...(timeoutMs && { timeoutMs }) })
+}
+
+/** แท็บ gemini.google.com ผ่านส่วนขยาย (ตัวขับเดียวกับตำนานจีน) — ต้องล็อกอิน Google ใน Chrome โปรไฟล์นี้ */
+function geminiWeb() {
+  return {
+    name: 'Gemini เว็บ',
+    async ask(prompt, { label = 'Gemini เว็บ', timeoutMs = 25 * 60_000 } = {}) {
+      let lastError
+      // ลองใหม่เมื่อหน้าเว็บค้าง/ตอบไม่สำเร็จชั่วคราว · ติดโควตาหรือยังไม่ล็อกอิน ลองซ้ำไม่ช่วย
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        try {
+          const result = await runJob({ agent: 'gemini', kind: 'prompt', label, payload: { prompt, newChat: true }, timeoutMs })
+          if (result?.text?.trim()) return result.text
+          lastError = new Error('Gemini เว็บตอบกลับว่าง')
+        } catch (err) {
+          lastError = err
+        }
+        if (/โควตา|ลงชื่อเข้าใช้/.test(lastError.message)) break
+        await new Promise((r) => setTimeout(r, 30_000))
+      }
+      throw lastError
+    },
+  }
+}
+
 /** ถาม ChatGPT ผ่านคิวของ bridge — ลองใหม่เมื่อหน้าเว็บค้างหรือ ChatGPT ตอบไม่ได้ */
 async function askChatGPT(prompt, label, { tries = 3, attachments, timeoutMs = 40 * 60_000 } = {}) {
   let lastError
   for (let attempt = 1; ; attempt++) {
     try {
-      const result = await runJob({ agent: 'chatgpt', kind: 'prompt', payload: { prompt, newChat: true, ...(attachments?.length && { attachments }) }, timeoutMs, label })
-      if (result?.text?.trim()) return result.text
+      const text = await promptChatGPT(prompt, label, { newChat: true, attachments, timeoutMs })
+      if (text.trim()) return text
       lastError = new Error('ChatGPT ตอบกลับว่าง')
     } catch (err) {
       lastError = err

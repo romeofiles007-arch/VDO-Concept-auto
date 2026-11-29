@@ -772,6 +772,69 @@ function namedPicks(wanted) {
   return picks
 }
 
+
+/**
+ * ช็อตที่เคยสั่งไปแล้วในแต่ละ project ของ Flow — ใช้ภาพของงานก่อน (งานที่ bridge ส่งซ้ำ · คิวข้ามแล้วทำต่อ · รอบเติมช็อตที่ขาด) แทนการสั่งวาดใหม่
+ * เจอจริง 29 พ.ย. 2026: คลิปเดียว 21 ช็อต มีภาพใน project 50+ ใบ ช็อตที่มีตัวหนังสือในภาพถูกวาดซ้ำ 8-10 รอบ เพราะภาพเก่าห้ามจับคู่เลย
+ * { [projectId]: { at, snaps: [[mediaId ที่มีอยู่ตอนส่ง prompt ชุดนั้น]], shots: { [filename]: { h: hash ของ prompt, snap } } } }
+ * ภาพเก่าใช้แทนได้เฉพาะช็อตที่ prompt ยังตรงกับที่เคยสั่ง และต้องเกิดหลังการสั่งครั้งนั้น (ไม่อยู่ใน snap) — shot list ชุดก่อนจึงไม่ถูกจับคู่ผิด
+ */
+const FLOW_SENT_SHOTS_KEY = 'flowSentShots'
+const FLOW_SENT_PROJECTS_MAX = 40
+const promptHash = (s) => {
+  let h = 5381
+  for (const ch of String(s ?? '').replace(/\s+/g, ' ').trim()) h = (Math.imul(h, 33) + ch.codePointAt(0)) >>> 0
+  return h.toString(36)
+}
+const projectId = () => /\/project\/([^/?#]+)/.exec(location.pathname)?.[1] ?? null
+
+async function sentShotsOf(project) {
+  if (!project) return null
+  return (await chrome.storage.local.get(FLOW_SENT_SHOTS_KEY))[FLOW_SENT_SHOTS_KEY]?.[project] ?? null
+}
+
+/** ช็อตใน shots ที่ใช้ภาพเก่าได้ → Map(filename → mediaId ที่มีอยู่ก่อนสั่ง prompt นี้ ซึ่งห้ามใช้) */
+function reusableShots(record, shots) {
+  const out = new Map()
+  for (const s of shots) {
+    const r = record?.shots?.[s.filename]
+    if (s.prompt && r && r.h === promptHash(s.prompt)) out.set(s.filename, new Set(record.snaps?.[r.snap] ?? []))
+  }
+  return out
+}
+
+/** จำว่าสั่ง prompt ไหนไปแล้ว — prompt เดิมคง snap เดิมไว้ ภาพจากทุกรอบที่สั่ง prompt เดียวกันจึงใช้ได้ */
+async function rememberSentShots(project, shots, before) {
+  if (!project) return
+  const all = (await chrome.storage.local.get(FLOW_SENT_SHOTS_KEY))[FLOW_SENT_SHOTS_KEY] ?? {}
+  const record = all[project] ?? { snaps: [], shots: {} }
+  let snap = -1
+  for (const s of shots) {
+    if (!s.prompt) continue
+    const h = promptHash(s.prompt)
+    if (record.shots[s.filename]?.h === h) continue
+    if (snap < 0) snap = record.snaps.push([...before]) - 1
+    record.shots[s.filename] = { h, snap }
+  }
+  record.at = Date.now()
+  delete all[project]
+  // project ล่าสุดอยู่หน้าสุด (เวลาเท่ากันก็ยังอยู่หน้า) แล้วเก็บไว้แค่ FLOW_SENT_PROJECTS_MAX อัน
+  const keep = [[project, record], ...Object.entries(all).sort((a, b) => (b[1].at ?? 0) - (a[1].at ?? 0))].slice(0, FLOW_SENT_PROJECTS_MAX)
+  await chrome.storage.local.set({ [FLOW_SENT_SHOTS_KEY]: Object.fromEntries(keep) })
+}
+
+/** ภาพเก่าที่ Agent ตั้งชื่อ timecode ไว้แล้ว ของช็อตที่เคยสั่ง prompt เดียวกันใน project นี้ (และเกิดหลังการสั่งครั้งนั้น) */
+function reusedNamedPicks(wanted, reuse, old) {
+  const picks = new Map()
+  for (const [id, t] of tiles) {
+    const filename = TIMECODE_NAME.exec(t.name)?.[1]
+    if (!filename || !wanted.has(filename) || picks.has(filename) || !t.src || !old.has(id)) continue
+    if (!reuse.has(filename) || reuse.get(filename).has(id)) continue
+    picks.set(filename, t.src)
+  }
+  return picks
+}
+
 /**
  * ตั้งชื่อ project ใน Flow เป็นชื่อเรื่อง — ชื่อเริ่มต้นของ Flow เป็นวันที่ ("Sep 17 - 18:54") หาในรายการ project ยาก
  * ช่องชื่ออยู่หัวหน้า project: input.editable-text-input (aria-label "Editable text") ตรวจกับหน้าเว็บจริงแล้ว (ก.ย. 2026)
@@ -809,6 +872,7 @@ async function runImageJob(job) {
   const credits = await verifyFreeSettings(model, aspect)
   if (credits !== 0) throw new Error(`ชุด ${model} · x1 ใช้ ${Number.isFinite(credits) ? credits : '?'} credits ไม่ใช่ 0 — หยุดไว้ก่อน ไม่ได้สั่ง agent`)
   await configureAgent(model, { dryRun: false, ratio: aspect })
+  tiles.clear() // content script เดิมอาจยังจำภาพของ project ก่อนหน้า — นับ/ใช้เฉพาะภาพของ project นี้
   await scanAllTiles() // project เดิมมีภาพอยู่แล้ว → นับของเดิมไว้ก่อน ภาพใหม่จะได้นับถูก
   const before = collectTiles().size
 
@@ -830,6 +894,17 @@ async function runImageJob(job) {
     }
   }
 
+  // ช็อตที่เคยสั่ง prompt เดียวกันใน project นี้แล้ว (bridge ส่งงานซ้ำ · ทำต่อหลังคิวข้าม) และ Agent ตั้งชื่อภาพไว้แล้ว → ใช้เลย ไม่สั่งวาดซ้ำ
+  const oldTiles = new Set(tiles.keys())
+  const project = projectId()
+  const reuse = reusableShots(await sentShotsOf(project), shots)
+  if (reuse.size) await saveNew(reusedNamedPicks(wanted, reuse, oldTiles))
+  if (saved.size) {
+    // 5_images --missing ของ autopilot สั่งเฉพาะช็อตที่ยังขาด พร้อม brief ของช็อตเหล่านั้น
+    await toBridge(RESULT, { id: job.id, files: [], meta: { recovered: true, generated: saved.size, expected, named: saved.size } })
+    return
+  }
+  await rememberSentShots(project, shots, oldTiles)
   await sendPrompt(prompt, attachments)
   // รูปตัวละครที่แนบไปกลายเป็น tile ใน project ด้วย — นับเป็นฐานใหม่ ไม่งั้นถูกนับว่าเป็น "ภาพใหม่ที่ยังไม่ตั้งชื่อ"
   await sleep(3000)

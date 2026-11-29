@@ -377,7 +377,7 @@ const server = createServer(async (req, res) => {
 
 /** มีงานค้างอยู่ไหม: งานของ ChatGPT/Flow ในคิว หรือขั้นของ pipeline กำลังรัน */
 // นับเฉพาะงานของแท็บจริง — งานทดสอบ (agent x / cancel-test / flow-selftest) ที่ค้างไว้เคยขวางไม่ให้ bridge รีสตาร์ทรับโค้ดใหม่
-const REAL_AGENTS = new Set(['chatgpt', 'flow', 'meta'])
+const REAL_AGENTS = new Set(['chatgpt', 'gemini', 'flow', 'meta'])
 const liveJob = (j) => REAL_AGENTS.has(j.agent) && (j.status === 'running' || (j.status === 'queued' && Date.now() - j.createdAt < 30 * 60_000))
 const workInProgress = () => ui.busy() || posting.busy() || [...jobs.values()].some(liveJob)
 
