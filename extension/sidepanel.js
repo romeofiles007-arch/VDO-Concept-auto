@@ -1091,6 +1091,30 @@ function setBadge(auto) {
   if (text) chrome.action.setBadgeBackgroundColor({ color }).catch?.(() => {})
 }
 
+/** คลิปนี้ใช้ผลวิเคราะห์ยอดเพจข้อไหน (autopilot.json → analysis ตั้งตอนเขียนบท) — คลิปก่อนมีโหมดนี้ไม่แสดง */
+function showAnalysisUse(status) {
+  let box = document.getElementById('autoAnalysis')
+  const use = status?.analysis
+  if (!use) {
+    if (box) box.hidden = true
+    return
+  }
+  if (!box) {
+    box = Object.assign(document.createElement('details'), { id: 'autoAnalysis', className: 'autoCost' })
+    $('autoDepts').before(box)
+  }
+  box.hidden = false
+  const rules = [...use.topics.map((r) => `✅ ${r}`), ...use.avoid.map((r) => `⛔ ${r}`), ...use.script.map((r) => `✍️ ${r}`)]
+  const head = use.mode === 'guided' ? `🔎 คลิปนี้ใช้ผลวิเคราะห์ ${use.clips} โพสต์ · ${rules.length} ข้อ` : `🔎 คลิปนี้ไม่ใช้ผลวิเคราะห์ — ${use.note}`
+  const text = [head, ...rules, use.mode === 'guided' ? use.note : ''].filter(Boolean)
+  if (box.dataset.text === text.join('|')) return // วาดใหม่เฉพาะเมื่อเปลี่ยน — ไม่งั้นกล่องที่กางไว้หุบเอง
+  box.dataset.text = text.join('|')
+  box.replaceChildren(
+    Object.assign(document.createElement('summary'), { textContent: head }),
+    ...text.slice(1).map((t) => Object.assign(document.createElement('p'), { className: 'hint', textContent: t })),
+  )
+}
+
 function showAuto(status, run, progress, log, cost) {
   renderCost(cost)
   agentAutopilot = status
@@ -1102,6 +1126,7 @@ function showAuto(status, run, progress, log, cost) {
     $('autoProgressText').textContent = progressText(progress, status.status) || ({ stopped: 'หยุดไว้', failed: 'ติดปัญหา' }[status.status] ?? '')
     setBar('autoProgressBar', 'autoBar', pct)
   }
+  showAnalysisUse(status)
   const list = $('autoDepts')
   list.hidden = !status
   if (status) {

@@ -168,6 +168,14 @@ try {
   assert.equal((await run({ fetchImpl: down })).result.topics.length, 1, 'ใช้ยอดที่เก็บไว้')
   await assert.rejects(run({ fetchImpl: down, now: now + 3 * DAY }), /ต่อ Facebook ไม่ได้/)
   A.updateState((s) => { s.error = null })
+  // บอกผู้ใช้ว่าคลิปนี้ใช้ข้อไหน
+  const used = A.analysisUse({ topicMode: 'guided' })
+  assert.deepEqual([used.mode, used.topics, used.script], ['guided', ['เล่าเรื่องคน'], ['เปิดกลางเหตุการณ์']])
+  assert.match(A.useLines(used, 'topics').join('\n'), /กับเลือกหัวข้อ: 2 ข้อ[\s\S]*✅ เล่าเรื่องคน[\s\S]*⛔ ชื่อยาว/)
+  assert.match(A.useLines(used, 'script').join('\n'), /กับบท: 1 ข้อ[\s\S]*✍️ เปิดกลางเหตุการณ์/)
+  assert.deepEqual(A.analysisUse().topics, [], 'พิมพ์หัวข้อเอง ไม่ได้ใช้ข้อเลือกหัวข้อ')
+  assert.equal(A.analysisUse({ topicMode: 'explore' }).mode, 'explore')
+  assert.deepEqual(A.analysisUse({ scriptExplores: true }).script, [])
   // ผลรุ่นแรก (ไม่มี how/why) ยังใช้ได้
   A.updateState((s) => { s.saved = s.active; s.active = { id: 'old', at: now, clips: 15, topics: [{ rule: 'แบบเก่า', evidence: 3 }], avoid: [], script: [], posting: [] } })
   assert.equal(A.insightsText('topics'), '- แบบเก่า')

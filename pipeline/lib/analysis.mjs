@@ -522,6 +522,30 @@ export function insightsText(kind, { now = Date.now() } = {}) {
   return [list(a.topics), a.avoid?.length ? `ควรลด:\n${list(a.avoid)}` : ''].filter(Boolean).join('\n')
 }
 
+/**
+ * คลิปนี้ใช้ผลวิเคราะห์อะไรบ้าง — เขียนลงบันทึกและ autopilot.json ให้แผงข้างแสดง
+ * mode: guided | explore | off · topicMode = โหมดตอนคิดหัวข้อ (null = พิมพ์หัวข้อเอง)
+ */
+export function analysisUse({ topicMode = null, scriptExplores = false, now = Date.now() } = {}) {
+  const s = loadState()
+  const a = activeInsights(now)
+  const base = { at: s.active?.at ?? null, checkedAt: s.lastAttemptAt, clips: a?.clips ?? 0, topics: [], avoid: [], script: [] }
+  if (!a) return { ...base, mode: 'off', note: !s.enabled ? 'ปิดโหมดวิเคราะห์อยู่' : s.pending && hasRules(s.pending) ? 'มีผลวิเคราะห์รอกดใช้ในแท็บวิเคราะห์' : s.error?.message ?? 'ยังไม่มีผลวิเคราะห์ให้ใช้' }
+  if (topicMode === 'explore' || scriptExplores) return { ...base, mode: 'explore', note: `คลิปนี้ลองแนวเดิมไว้เทียบ (ราว ${Math.round(EXPLORE_RATE * 100)}% ของคลิป)` }
+  const rules = (list) => (list ?? []).map((x) => x.rule)
+  const useTopics = topicMode === 'guided'
+  return { ...base, mode: 'guided', topics: useTopics ? rules(a.topics) : [], avoid: useTopics ? rules(a.avoid) : [], script: rules(a.script), note: useTopics && !a.topics?.length && !a.avoid?.length ? 'ผลรอบนี้ไม่มีข้อเรื่องเลือกหัวข้อ ใช้กับบทอย่างเดียว' : '' }
+}
+
+const shortTime = (ms) => new Date(ms).toLocaleString('th-TH', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
+/** kind: 'topics' | 'script' → บรรทัดสำหรับบันทึกการทำงาน */
+export function useLines(use, kind) {
+  if (use.mode !== 'guided') return [`🔎 วิเคราะห์ยอด: ${use.note}`]
+  const rules = kind === 'script' ? use.script.map((r) => `✍️ ${r}`) : [...use.topics.map((r) => `✅ ${r}`), ...use.avoid.map((r) => `⛔ ${r}`)]
+  const what = kind === 'script' ? 'บท' : 'เลือกหัวข้อ'
+  return [`🔎 ใช้ผลวิเคราะห์ ${use.clips} โพสต์ (${shortTime(use.at)}) กับ${what}: ${rules.length ? `${rules.length} ข้อ` : `ไม่มีข้อ${kind === 'topics' ? 'เรื่องหัวข้อ — จะใช้ตอนเขียนบท' : 'เรื่องบท'}`}`, ...rules.map((r) => `   ${r}`)]
+}
+
 /** คลิปนี้ถูกกำหนดให้ลองอิสระหรือไม่ (จำไว้ตอนคิดหัวข้อ — ทำต่อจากที่ค้างก็ต้องได้ผลเดิม) */
 export function clipExplores(slug, root = ROOT) {
   return readJson(join(root, 'projects', String(slug), '01_script', 'topics_scored.json'), {})?.analysis?.mode === 'explore'

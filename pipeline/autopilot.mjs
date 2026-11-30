@@ -14,7 +14,7 @@
  *
  *   node pipeline/autopilot.mjs "<หัวข้อ>" [--lang th|en] [--title-lang th|en] [--minutes 5]
  */
-import { dueToday, runAnalysis, pickMode, insightsText } from './lib/analysis.mjs'
+import { dueToday, runAnalysis, pickMode, insightsText, analysisUse, useLines, clipExplores, loadState as analysisState } from './lib/analysis.mjs'
 import { PENDING_USAGE, adoptPendingUsage } from './lib/usage.mjs'
 import { spawn } from 'node:child_process'
 import { existsSync, readFileSync, writeFileSync, statSync, readdirSync, mkdirSync, renameSync, copyFileSync, unlinkSync } from 'node:fs'
@@ -76,10 +76,10 @@ if (autoTopic) {
       ask: (prompt) => promptChatGPT(prompt, 'วิเคราะห์ยอดเพจ', { timeoutMs: 10 * 60_000 }),
     }).catch((err) => console.warn(`   วิเคราะห์ไม่สำเร็จ: ${err.message} — ทำคลิปต่อตามปกติ`))
   }
+  else if (analysisState().enabled) console.log('   🔎 วิเคราะห์ยอดของวันนี้ทำไปแล้ว — รอบต่อไปพรุ่งนี้')
   analysis = pickMode()
   const insights = analysis.mode === 'guided' ? insightsText('topics') : ''
-  if (analysis.mode === 'guided') console.log(`   ใช้แนวทางจากยอดดูจริง ${analysis.clips} โพสต์`)
-  else if (analysis.mode === 'explore') console.log('   คลิปนี้ลองแนวอิสระ ไม่ใช้ผลวิเคราะห์ (ราว 30% ของคลิป)')
+  for (const t of useLines(analysisUse({ topicMode: analysis.mode }), 'topics')) console.log(`   ${t}`)
   console.log('   ChatGPT กำลังเสนอหัวข้อและให้คะแนน…')
   let topics = []
   for (let attempt = 1; attempt <= 3 && !topics.length; attempt++) {
@@ -178,6 +178,7 @@ const state = {
   video: null,
   departments: Object.fromEntries(DEPARTMENTS.map((d) => [d.id, { status: 'waiting', detail: '', attempts: 0 }])),
   runs: (previous?.runs ?? 0) + 1,
+  analysis: previous?.analysis ?? null, // ผลวิเคราะห์ที่ใช้เขียนบทนี้ (ตั้งตอนเขียนบทจริง — บทเดิมใช้ค่าเดิม)
   topic: topicPick ? { score: topicPick.chosen.score, why: topicPick.chosen.why, candidates: topicPick.candidates.length } : previous?.topic ?? null,
 }
 function save() {
@@ -347,6 +348,9 @@ async function scriptDepartment() {
     console.warn(`   บทเดิมยาว ${lengthLabel(existing.minutes)} ห่างจากเป้า ${lengthLabel(existing.target)}หลายเท่า — เขียนใหม่`)
     setAsideScript(existing.file)
   }
+  state.analysis = analysisUse({ topicMode: topicPick?.analysis?.mode ?? null, scriptExplores: clipExplores(slug) })
+  save()
+  for (const t of useLines(state.analysis, 'script')) console.log(`   ${t}`)
   let feedback = ''
   for (let attempt = 1; attempt <= 3; attempt++) {
     dept('script', { status: 'working', attempts: attempt, expectSec: 150 + config.script.targetMinutes * 20, detail: `ChatGPT กำลังเขียนบท (${lengthLabel(config.script.targetMinutes)})` })
