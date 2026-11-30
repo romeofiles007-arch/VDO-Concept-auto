@@ -4,8 +4,8 @@
  *   - ปุ่ม "วิเคราะห์ตอนนี้" ในแผงข้าง · รอบอัตโนมัติวันละครั้งอยู่ใน autopilot.mjs (ตอนเริ่มคลิปแรกของวัน)
  */
 import {
-  loadState, updateState, loadStats, collectStats, buildRows, guidedVsExplore, runAnalysis, activeInsights, isRunning, sameDay, hasRules, rowsForAi, groupTable, unseenPosts,
-  MIN_AGE_DAYS, MIN_CLIPS, ENOUGH_CLIPS, EXPLORE_RATE,
+  loadState, updateState, loadStats, collectStats, buildRows, guidedVsExplore, runAnalysis, activeInsights, isRunning, sameDay, hasRules, rowsForAi, groupTable, unseenPosts, pageCounts,
+  MIN_AGE_DAYS, MIN_CLIPS, ENOUGH_CLIPS, EXPLORE_RATE, PAGE_CLIPS,
 } from '../pipeline/lib/analysis.mjs'
 
 const TICK_MS = 10 * 60_000
@@ -63,8 +63,8 @@ export function createAnalysis({ jobs, enqueue, json, readBody, log, port, token
       enabled: state.enabled, apply: state.apply, active: state.active, pending: state.pending, error: state.error, lastAttemptAt: state.lastAttemptAt,
       pendingUsable: hasRules(state.pending), using: !!activeInsights(), running: isRunning(state),
       stats: { tracked: Object.keys(stats.posts).length, ready: rows.length, collectedAt: stats.collectedAt, errors: stats.errors },
-      limits: { minAgeDays: MIN_AGE_DAYS, minClips: MIN_CLIPS, enough: ENOUGH_CLIPS, explore: EXPLORE_RATE },
-      compare: guidedVsExplore(rows), groups: groupTable(rows), unseen: unseenPosts(all),
+      limits: { minAgeDays: MIN_AGE_DAYS, minClips: MIN_CLIPS, enough: ENOUGH_CLIPS, explore: EXPLORE_RATE, page: PAGE_CLIPS },
+      compare: guidedVsExplore(rows), groups: groupTable(rows), unseen: unseenPosts(all), perPage: pageCounts(rows),
       best: rows.slice(0, 5).map(slim), worst: rows.length > 5 ? rows.slice(-Math.min(3, rows.length - 5)).map(slim) : [],
     }
   }

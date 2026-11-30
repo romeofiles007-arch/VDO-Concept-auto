@@ -189,10 +189,70 @@ export function onePerPlatform(keys, { clip = null, posted = loadPosted(), queue
 
 /** ปลายทางตามหมวดของคลิป — แพลตฟอร์มละ 1 ปลายทาง (กฎห้ามโพสต์ซ้ำ) */
 export function targetsFor(data, category, { clip = null, posted, queue } = {}) {
-  return onePerPlatform([
+  const keys = [
     ...data.facebook.filter((a) => acceptsCategory(a, category)).map((a) => `fb:${a.id}`),
     ...data.youtube.filter((a) => a.refreshToken && acceptsCategory(a, category)).map((a) => `yt:${a.id}`),
-  ], { clip, ...(posted && { posted }), ...(queue && { queue }) })
+  ]
+  const picked = onePerPlatform(keys, { clip, ...(posted && { posted }), ...(queue && { queue }) })
+  // คลิปที่ทำเพื่อเพจไหน ลงเพจนั้น (เพจถูกลบ/ไม่รับหมวดนี้แล้ว = เลือกใหม่ตามเดิม)
+  const planned = clip ? plannedPage(String(clip).split('/')[0])?.key : null
+  return planned && keys.includes(planned) ? picked.map((k) => (platformOf(k) === platformOf(planned) ? planned : k)) : picked
+}
+
+// ── คลิปนี้ทำเพื่อเพจไหน (ผู้ใช้ 30 พ.ย. 2026: "กำหนดด้วยว่าทำมาเพื่อเพจไหน เพื่อโพสต์") ──
+// เลือกเพจก่อนคิดหัวข้อ/เขียนบท → ใช้ผลวิเคราะห์ของเพจนั้น → ตอนโพสต์ลงเพจเดียวกัน
+// projects/_posting/plans.json = { "<slug>": { key, at } } · ผู้ใช้เปลี่ยนเพจเองในคิวได้เหมือนเดิม
+const PLANS_FILE = () => join(POSTING_DIR, 'plans.json')
+const PLAN_DAYS = 7 // คลิปที่วางเพจไว้แต่ยังไม่เข้าคิว นับเป็น "รอของเพจนั้น" กี่วัน
+export function loadPlans() {
+  const raw = readJson(PLANS_FILE(), {})
+  return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}
+}
+export function plannedPage(slug) {
+  const all = loadPlans()
+  return slug && Object.hasOwn(all, slug) && typeof all[slug]?.key === 'string' ? all[slug] : null
+}
+export function savePlan(slug, key, at = Date.now()) {
+  if (slug && key) writeJson(PLANS_FILE(), { ...loadPlans(), [slug]: { key, at } })
+}
+
+/**
+ * เพจของคลิปใหม่: เพจ Facebook ที่รับหมวดนี้ และมีคลิปรออยู่น้อยที่สุด (กฎเดียวกับตอนเข้าคิว)
+ * นับคลิปที่วางเพจไว้แล้วแต่ยังไม่เข้าคิวด้วย — ไม่งั้นทำหลายคลิปติดกันจะได้เพจเดิมทุกคลิป
+ * category = null (คละหมวด ยังไม่รู้) → ทุกเพจ · ไม่มีเพจที่รับ → null (เลือกตอนเข้าคิวแบบเดิม)
+ */
+export function choosePage(data, category, { slug = null, queue = loadQueue(), posted = loadPosted(), plans = loadPlans(), now = Date.now() } = {}) {
+  const keys = data.facebook.filter((a) => !category || acceptsCategory(a, category)).map((a) => `fb:${a.id}`)
+  if (!keys.length) return null
+  const known = new Set([...queue.map((q) => q.slug), ...Object.keys(posted).map((c) => c.split('/')[0]), slug])
+  const waiting = Object.entries(plans).filter(([s, p]) => !known.has(s) && p?.key && now - p.at < PLAN_DAYS * 86_400_000).map(([s, p]) => ({ slug: s, status: 'review', targets: [p.key] }))
+  return onePerPlatform(keys, { posted, queue: [...queue.filter((q) => q.slug !== slug), ...waiting], since: now - RECENT_MS })[0] ?? null
+}
+
+const asPage = (data, key) => {
+  const account = key && findTarget(data, key).account
+  return account ? { key, name: account.name ?? key } : null
+}
+
+/** เพจของคลิปที่กำลังจะคิดหัวข้อ → { key, name } หรือ null · CLIP_PAGE = เพจที่ผลิตต่อเนื่อง (โหมดแบ่งเพจ) จัดไว้ให้ */
+export function pageForNew(genre, { data = loadAccounts(), fixed = process.env.CLIP_PAGE } = {}) {
+  return asPage(data, fixed) ?? asPage(data, choosePage(data, genre && genre !== 'mix' ? genre : null))
+}
+
+/**
+ * เพจของคลิปที่กำลังจะเขียนบท (รู้หมวดจริงแล้ว) → ใช้เพจเดิมที่วางไว้ ถ้ายังรับหมวดนี้ · ไม่งั้นเลือกใหม่แล้วจด
+ * คลิปที่อยู่ในคิวแล้ว (เขียนบทใหม่) = เพจที่คิวตั้งไว้
+ */
+export function pageForClip(slug, category, { data = loadAccounts(), queue = loadQueue(), fixed = process.env.CLIP_PAGE } = {}) {
+  const inQueue = queue.find((q) => q.slug === slug && q.status !== 'removed')?.targets?.find((k) => k.startsWith('fb:'))
+  const fits = (key) => {
+    const { account } = findTarget(data, key ?? '')
+    return account && (!category || acceptsCategory(account, category))
+  }
+  const planned = plannedPage(slug)?.key
+  const key = [asPage(data, inQueue)?.key, asPage(data, fixed)?.key, fits(planned) && planned].find(Boolean) ?? choosePage(data, category, { slug, queue })
+  if (key && key !== planned) savePlan(slug, key)
+  return asPage(data, key)
 }
 
 /** หมวดที่ถูกต้องเท่านั้น ไม่ซ้ำ */

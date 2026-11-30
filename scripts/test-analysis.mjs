@@ -136,6 +136,22 @@ try {
   const twoPages = ten.map((r, i) => ({ ...r, key: i >= 5 ? 'fb:p1' : 'fb:p2' }))
   assert.equal(A.checkTrait(topic, top, twoPages).ok, false)
   assert.match(A.checkTrait(topic, top, ten.map((r) => ({ ...r, category: top.has(r.id) ? 'ก' : 'ข' }))).proof.caveat, /แยกไม่ออก/)
+  // ── แยกเพจ: ข้อที่ได้ผลเพจเดียว / ข้อรวมที่อีกเพจกลับด้าน ──
+  const page = (key, n, start) => Array.from({ length: n }, (_, i) => ({ ...mk(key + i, key, i + 1), page: key, views: 100 * (i + 1) }))
+  const A12 = page('fb:p1', 14), B12 = page('fb:p2', 14)
+  const topOf = (list) => list.slice(list.length / 2).map((r) => r.id)
+  const lowOf = (list) => list.slice(0, list.length / 2).map((r) => r.id)
+  const tr = [{ ...topic, group: 'topics', rule: 'ได้ผลทั้งสองเพจ' }, { ...topic, group: 'topics', rule: 'ได้ผลเพจหนึ่ง กลับด้านเพจสอง' }]
+  const pr = A.pageResults(tr, [new Set([...topOf(A12), ...topOf(B12)]), new Set([...topOf(A12), ...lowOf(B12)])], [...A12, ...B12])
+  assert.deepEqual(pr.map((p) => [p.key, p.clips, p.enough, p.topics.map((x) => x.rule), p.confirmed]), [['fb:p1', 14, true, ['ได้ผลเพจหนึ่ง กลับด้านเพจสอง'], ['ได้ผลทั้งสองเพจ']], ['fb:p2', 14, true, [], ['ได้ผลทั้งสองเพจ']]])
+  // ข้อรวมผ่านเพราะเพจใหญ่ แต่เพจเล็กกลับด้านชัด → เพจเล็กไม่ใช้ข้อนี้
+  const big = page('fb:p1', 30), small = page('fb:p2', 8)
+  const ag = A.pageResults([tr[0]], [new Set([...topOf(big), ...lowOf(small)])], [...big, ...small])
+  assert.deepEqual(ag.map((p) => [p.enough, p.against.map((x) => x.rule)]), [[true, []], [false, ['ได้ผลทั้งสองเพจ']]])
+  assert.deepEqual(A.pageResults([tr[1]], [new Set(topOf(small))], small)[0].topics, [], 'โพสต์น้อยไม่หาข้อเฉพาะเพจ')
+  assert.deepEqual(A.pageResults([tr[1]], [null], A12)[0].topics, [], 'AI ไม่ติดป้าย = ข้าม')
+  assert.deepEqual(A.pageCounts([...A12, ...small]).map((p) => [p.clips, p.enough]), [[14, true], [8, false]])
+  assert.equal(A.hasRules({ topics: [], avoid: [], script: [], byPage: [{ topics: [{ rule: 'x' }] }] }), true)
   assert.match(A.whyText(good.proof), /8 เท่า เทียบคลิปที่ไม่เป็น 3 เท่า/)
 
   // ── รอบเต็ม: ข้อมูลน้อย = รอกดใช้ · พอ = ใช้เอง · review = รอเสมอ ──
@@ -176,6 +192,24 @@ try {
   assert.deepEqual(A.analysisUse().topics, [], 'พิมพ์หัวข้อเอง ไม่ได้ใช้ข้อเลือกหัวข้อ')
   assert.equal(A.analysisUse({ topicMode: 'explore' }).mode, 'explore')
   assert.deepEqual(A.analysisUse({ scriptExplores: true }).script, [])
+  // คลิปของเพจไหนใช้ข้อของเพจนั้น
+  assert.deepEqual(A.loadState().active.byPage.map((p) => [p.key, p.clips]), [['fb:p1', 25]])
+  A.updateState((s) => { s.saved = s.active; s.active = { ...s.active, byPage: [
+    { key: 'fb:p1', page: 'เพจหนึ่ง', clips: 20, enough: true, topics: [], avoid: [], script: [{ rule: 'บทเฉพาะเพจหนึ่ง', how: '', why: '' }], against: [{ rule: 'เล่าเรื่องคน' }], confirmed: [] },
+    { key: 'fb:p2', page: 'เพจสอง', clips: 5, enough: false, topics: [], avoid: [], script: [], against: [], confirmed: [] }] } })
+  assert.equal(A.insightsText('script', { page: 'fb:p1' }), '- บทเฉพาะเพจหนึ่ง\n' + A.insightsText('script'))
+  assert.ok(!A.insightsText('topics', { page: 'fb:p1' }).includes('เล่าเรื่องคน') && A.insightsText('topics', { page: 'fb:p1' }).includes('ชื่อยาว'))
+  assert.equal(A.insightsText('topics', { page: 'fb:p2' }), A.insightsText('topics'))
+  const onOne = A.analysisUse({ topicMode: 'guided', page: { key: 'fb:p1', name: 'เพจหนึ่ง' } })
+  assert.deepEqual([onOne.page, onOne.topics, onOne.script], ['เพจหนึ่ง', [], ['บทเฉพาะเพจหนึ่ง (เฉพาะเพจนี้)', 'เปิดกลางเหตุการณ์']])
+  assert.match(onOne.scope, /มีข้อเฉพาะเพจนี้ · ไม่ใช้ข้อรวม 1 ข้อ/)
+  assert.match(A.useLines(onOne, 'script')[0], /กับบทของเพจ เพจหนึ่ง \(/)
+  assert.match(A.analysisUse({ page: { key: 'fb:p2', name: 'เพจสอง' } }).scope, /มี 5 โพสต์ ยังไม่ถึง 12/)
+  A.updateState((s) => { s.active.byPage[0].script = []; s.active.byPage[0].against = ['เล่าเรื่องคน', 'ชื่อยาว', 'เปิดกลางเหตุการณ์'].map((rule) => ({ rule })) })
+  assert.equal(A.pickMode({ page: 'fb:p1', rand: () => 0.9 }).mode, 'off', 'ไม่เหลือข้อให้เพจนี้')
+  assert.match(A.analysisUse({ page: { key: 'fb:p1', name: 'x' } }).note, /ไม่มีข้อที่ใช้กับเพจนี้/)
+  A.updateState((s) => { s.active = s.saved; delete s.saved })
+  assert.match(A.insightsText('topics', { page: 'fb:p1' }), /เล่าเรื่องคน/)
   // ผลรุ่นแรก (ไม่มี how/why) ยังใช้ได้
   A.updateState((s) => { s.saved = s.active; s.active = { id: 'old', at: now, clips: 15, topics: [{ rule: 'แบบเก่า', evidence: 3 }], avoid: [], script: [], posting: [] } })
   assert.equal(A.insightsText('topics'), '- แบบเก่า')
@@ -192,6 +226,33 @@ try {
   A.updateState((s) => { s.enabled = true })
   setQueue(3)
   await assert.rejects(run(), /ต้องมีอย่างน้อย/)
+
+  // ── คลิปนี้ทำเพื่อเพจไหน → ลงเพจนั้น ──
+  const P = await import('../pipeline/lib/posting.mjs')
+  const CAT = P.CATEGORIES[0], OTHER = P.CATEGORIES[1]
+  put('queue.json', [])
+  const acc = P.loadAccounts()
+  assert.deepEqual(P.pageForNew('mix', { data: acc, fixed: '' }), { key: 'fb:p1', name: 'เพจหนึ่ง' })
+  P.savePlan('k1', 'fb:p1')
+  assert.equal(P.pageForNew('mix', { data: acc, fixed: '' }).key, 'fb:p2', 'คลิปที่วางเพจไว้แต่ยังไม่เข้าคิวนับด้วย → สลับเพจ')
+  assert.equal(P.pageForNew('mix', { data: acc, fixed: 'fb:p1' }).key, 'fb:p1', 'ผลิตต่อเนื่องจัดเพจไว้ให้')
+  assert.equal(P.pageForNew('mix', { data: acc, fixed: 'fb:gone' }).key, 'fb:p2', 'เพจที่ลบแล้วไม่นับ')
+  P.savePlan('k2', 'fb:p2')
+  const heavy = [1, 2, 3].map((i) => ({ id: 'h' + i, slug: 'h' + i, file: 'h.mp4', status: 'scheduled', targets: ['fb:p2'] }))
+  assert.deepEqual(P.targetsFor(acc, null, { clip: 'k2/k2.mp4', queue: heavy }), ['fb:p2'], 'ลงเพจที่ทำให้ แม้อีกเพจว่างกว่า')
+  assert.deepEqual(P.targetsFor(acc, null, { clip: 'zz/zz.mp4', queue: heavy }), ['fb:p1'], 'ไม่ได้วางเพจ = กฎเดิม')
+  assert.deepEqual(P.targetsFor(acc, null, { clip: 'k2/k2.mp4', queue: [], posted: { 'k2/k2.mp4': { fb: { key: 'fb:p1', at: now } } } }), [], 'ลง Facebook แล้วห้ามลงซ้ำ แม้วางอีกเพจไว้')
+  assert.equal(P.pageForClip('k2', null, { data: acc, queue: [], fixed: '' }).key, 'fb:p2')
+  assert.equal(P.pageForClip('k2', null, { data: acc, queue: [{ slug: 'k2', status: 'scheduled', targets: ['fb:p1'] }], fixed: '' }).key, 'fb:p1', 'อยู่ในคิวแล้ว = เพจของคิว')
+  assert.equal(P.plannedPage('k2').key, 'fb:p1')
+  const strict = { ...acc, facebook: [{ ...acc.facebook[0], categories: [CAT] }, { ...acc.facebook[1], categories: [OTHER] }] }
+  assert.equal(P.pageForNew(OTHER, { data: strict, fixed: '' }).key, 'fb:p2', 'หมวดตายตัว = เพจที่รับหมวดนั้น')
+  assert.equal(P.pageForClip('k2', OTHER, { data: strict, queue: [], fixed: '' }).key, 'fb:p2', 'เพจที่วางไว้ไม่รับหมวดนี้ → เลือกใหม่')
+  assert.deepEqual(P.targetsFor(strict, CAT, { clip: 'k2/k2.mp4', queue: [] }), ['fb:p1'], 'เปลี่ยนหมวดแล้วเพจที่วางไม่รับ = กฎเดิม')
+  assert.equal(P.pageForNew('mix', { data: { ...acc, facebook: [] }, fixed: '' }), null)
+  assert.equal(P.plannedPage('toString'), null)
+  put('plans.json', { old: { key: 'fb:p2', at: now - 8 * DAY } })
+  assert.equal(P.pageForNew('mix', { data: acc, fixed: '' }).key, 'fb:p1', 'แผนเก่าเกิน 7 วันไม่นับ')
 
   // คลิปลองอิสระจำได้จากไฟล์ของคลิป
   mkdirSync(join(dir, 'projects', 'c1', '01_script'), { recursive: true })

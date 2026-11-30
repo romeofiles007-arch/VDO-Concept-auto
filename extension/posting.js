@@ -627,7 +627,17 @@ export function initPosting({ api, localApp }) {
       x.proof ? el('p', { className: 'pMeta' }, `เทียบ ${x.proof.with} คลิปที่เป็นแบบนี้ กับ ${x.proof.without} คลิปที่ไม่เป็น · ${sure(x.proof.chance)} (โอกาสบังเอิญราว ${Math.round(x.proof.chance * 100)}%)`) : null,
       x.proof?.caveat ? el('p', { className: 'pMeta' }, `ระวัง: ${x.proof.caveat}`) : null)
     const group = (label, items) => (items?.length ? [el('h4', {}, label), el('ul', { className: 'pRules' }, items.map(item))] : [])
-    const any = ['pages', 'topics', 'avoid', 'script'].some((g) => r[g]?.length)
+    const any = ['pages', 'topics', 'avoid', 'script'].some((g) => r[g]?.length) || r.byPage?.some((p) => p.topics.length || p.avoid.length || p.script.length)
+    // คลิปของเพจนี้ใช้ = ข้อรวมข้างบน + ข้อเฉพาะเพจ − ข้อที่เพจนี้ตัวเลขกลับด้าน
+    const pageBlock = (p) => el('div', {},
+      el('h4', {}, `🎯 เพจ ${p.page} · ${p.clips} โพสต์`),
+      p.enough ? null : el('p', { className: 'pMeta' }, `ยังไม่ถึง ${ana.limits.page ?? 12} โพสต์ — คลิปของเพจนี้ใช้ข้อรวมทุกเพจไปก่อน`),
+      ...group('✅ ทำเรื่องแบบนี้ (เฉพาะเพจนี้)', p.topics),
+      ...group('⛔ เลิกหรือลด (เฉพาะเพจนี้)', p.avoid),
+      ...group('✍️ เขียนบทแบบนี้ (เฉพาะเพจนี้)', p.script),
+      p.enough && !p.topics.length && !p.avoid.length && !p.script.length ? el('p', { className: 'pMeta' }, 'ไม่มีข้อเฉพาะเพจที่ตัวเลขรองรับ ใช้ข้อรวม') : null,
+      p.confirmed.length ? el('p', { className: 'pMeta' }, `ข้อรวมที่เพจนี้ยืนยันเองด้วย: ${p.confirmed.join(' / ')}`) : null,
+      p.against.length ? el('p', { className: 'pWarn' }, `ไม่ใช้กับเพจนี้ เพราะตัวเลขกลับด้าน: ${p.against.map((x) => x.rule).join(' / ')}`) : null)
     return el('div', { className: 'pAi' },
       r.version ? null : el('p', { className: 'pWarn' }, 'ผลรุ่นแรก ยังไม่ได้ตรวจแต่ละข้อกับตัวเลขจริง'),
       r.summary ? el('p', {}, r.summary) : null,
@@ -636,6 +646,7 @@ export function initPosting({ api, localApp }) {
       ...group('✅ ทำเรื่องแบบนี้', r.topics),
       ...group('⛔ เลิกหรือลด', r.avoid),
       ...group('✍️ เขียนบทแบบนี้', r.script),
+      ...(r.byPage ?? []).map(pageBlock),
       el('p', { className: 'pMeta' }, `จาก ${r.clips} โพสต์ · ${fmtWhen(r.at)} · เป็นความสัมพันธ์ของตัวเลข ยังไม่ใช่ข้อพิสูจน์ว่าเป็นเหตุ`),
       r.dropped?.length ? el('details', {}, el('summary', {}, `ตัดทิ้ง ${r.dropped.length} ข้อเพราะตัวเลขไม่รองรับ`), el('ul', {}, r.dropped.map((d) => el('li', {}, `${d.rule} — ${d.reason}`)))) : null,
     )
@@ -664,6 +675,7 @@ export function initPosting({ api, localApp }) {
         el('span', {}, 'ใช้ผลเองเมื่อข้อมูลพอ', el('small', {}, `ครบ ${l.enough} โพสต์ขึ้นไปใช้ผลเอง · ปิด = รอให้กดใช้ทุกครั้ง · ราว ${Math.round(l.explore * 100)}% ของคลิปลองแนวอิสระเสมอ`))),
       el('p', { className: 'hint' }, `เก็บยอดอยู่ ${st.tracked} โพสต์ · อายุครบ ${l.minAgeDays} วัน ใช้วิเคราะห์ได้ ${st.ready} โพสต์${st.collectedAt ? ` · ยอดล่าสุด ${fmtWhen(st.collectedAt)}` : ''}`),
       st.ready < l.minClips ? el('p', { className: 'pWarn' }, `ต้องมีอย่างน้อย ${l.minClips} โพสต์ถึงจะวิเคราะห์ได้`) : waiting ? el('p', { className: 'pWarn' }, `ยังไม่ถึง ${l.enough} โพสต์ — วิเคราะห์ได้ แต่ต้องกดใช้เอง`) : null,
+      ...(ana.perPage ?? []).map((p) => el('p', { className: 'pMeta' }, `เพจ ${p.page}: ใช้วิเคราะห์ได้ ${p.clips} โพสต์ — ${p.enough ? 'หาข้อเฉพาะเพจได้แล้ว' : `ครบ ${l.page} จึงหาข้อเฉพาะเพจได้ ตอนนี้ใช้ข้อรวมทุกเพจ`}`)),
       ...(ana.unseen ?? []).map((u) => el('p', { className: 'pWarn' }, `เพจ ${u.page}: ${u.unseen} จาก ${u.total} โพสต์ได้ไม่ถึง 50 วิว — แทบไม่มีคนเห็น ไม่เอามาวิเคราะห์ (เป็นเรื่องการกระจายโพสต์ของเพจ ไม่ใช่เนื้อหา)`)),
       ...(st.errors ?? []).map((t) => el('p', { className: 'status err' }, t)),
       ana.error ? el('p', { className: 'status err' }, `รอบล่าสุดไม่สำเร็จ (${fmtWhen(ana.error.at)}): ${ana.error.message}`) : null,

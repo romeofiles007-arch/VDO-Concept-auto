@@ -32,6 +32,8 @@ const MAX_POSTS = 150 // ดึงยอดเฉพาะโพสต์ล่�
 export const MAX_ROWS = 40 // จำนวนโพสต์ที่ส่งให้ AI
 const MIN_VIEWS = 50 // น้อยกว่านี้แทบไม่มีคนเห็น ตัวเลขดูค้างเชื่อไม่ได้
 const MAX_CHANCE = 0.2 // โอกาสบังเอิญเกินนี้ = ตัดข้อนั้นทิ้ง
+export const PAGE_CLIPS = 12 // เพจที่มีโพสต์ถึงนี้ หาข้อที่ได้ผลเฉพาะเพจได้ — น้อยกว่านี้ใช้ข้อรวมทุกเพจไปก่อน
+const PAGE_CHANCE = 0.1 // ข้อเฉพาะเพจต้องชัดกว่าข้อรวม (โพสต์น้อยกว่า + ตรวจหลายรอบกว่า = เจอของบังเอิญง่ายกว่า)
 const RUNNING_MS = 30 * 60_000
 
 function readJson(file, fallback) {
@@ -300,6 +302,7 @@ ${full.map(([i, r]) => `[#${i} · ${r.views} วิว · ${r.ratio} เท่�
 - ต้องมีทั้งคลิปที่ใช่และไม่ใช่อย่างน้อยฝั่งละ 3 คลิป
 - metric = ตัวเลขที่ลักษณะนี้มีผล เลือกได้เฉพาะ: ${usable.map((m) => `${m} (${METRICS[m].label})`).join(' | ')} — เลือกให้ตรงเหตุผล${usable.includes('hold10') ? ' เช่น วิธีเปิดเรื่อง → hold10, เรื่องที่เลือก → views' : ''}
 - rule = คำสั่งสั้นๆ สำหรับคลิปต่อไป ไม่เกิน 120 ตัวอักษร · how = ทำยังไงเป็นรูปธรรม พร้อมตัวอย่างสั้นๆ ไม่เกิน 200 ตัวอักษร ห้ามลอกเรื่องเดิม ห้ามอ้างเลข # ห้ามใส่ตัวเลขยอดหรือสถิติใน rule และ how
+- คนดูของแต่ละเพจอาจชอบต่างกัน เสนอลักษณะที่ได้ผลเฉพาะบางเพจได้ ระบบตรวจแยกเพจให้ แต่ห้ามใส่ชื่อเพจใน trait, rule และ how
 - เสนอ 6–10 ข้อ อย่างน้อยกลุ่มละ 2 ข้อ
 
 ตอบเป็น JSON อย่างเดียว ห้ามใช้เครื่องหมายคำพูดคู่ (") ภายในข้อความ:
@@ -450,8 +453,40 @@ export function whyText(p) {
   return `${METRICS[p.metric].label}: คลิปที่เป็นแบบนี้ ${show(p.withValue)} เทียบคลิปที่ไม่เป็น ${show(p.withoutValue)}${views}`
 }
 
-/** มีข้อที่เอาไปใช้กับหัวข้อ/บทได้ไหม */
-export const hasRules = (r) => !!r && Object.values(GROUPS).some((g) => r[g]?.length)
+const ruleGroups = (r) => Object.values(GROUPS).some((g) => r?.[g]?.length)
+/** มีข้อที่เอาไปใช้กับหัวข้อ/บทได้ไหม (ข้อรวมทุกเพจ หรือข้อเฉพาะเพจใดเพจหนึ่ง) */
+export const hasRules = (r) => !!r && (ruleGroups(r) || !!r.byPage?.some(ruleGroups))
+
+/**
+ * ผลแยกเพจ: ตรวจทุกลักษณะซ้ำด้วยโพสต์ของเพจนั้นเพจเดียว (ไม่ถาม AI เพิ่ม)
+ *   topics/avoid/script = ข้อที่ได้ผลเฉพาะเพจนี้ (รวมทุกเพจแล้วไม่ผ่าน) — เฉพาะเพจที่มีโพสต์ครบ PAGE_CLIPS
+ *   against = ข้อรวมที่เพจนี้ตัวเลขกลับด้าน → คลิปของเพจนี้ไม่ใช้ · confirmed = ข้อรวมที่เพจนี้เพจเดียวก็ยืนยัน
+ */
+export function pageResults(traits, labels, picked) {
+  return [...new Set(picked.map((r) => r.key))].map((key) => {
+    const mine = picked.filter((r) => r.key === key)
+    const out = { key, page: mine[0].page, clips: mine.length, enough: mine.length >= PAGE_CLIPS, topics: [], avoid: [], script: [], against: [], confirmed: [] }
+    traits.forEach((t, i) => {
+      if (!labels[i]) return
+      const all = checkTrait(t, labels[i], picked)
+      const here = checkTrait(t, labels[i], mine)
+      if (all.ok) {
+        // กลับด้านต้องมีหลักฐานจริง — แค่ไม่ชัดในเพจนี้ยังใช้ข้อรวมต่อ
+        const reverse = here.ok ? here : checkTrait({ ...t, group: t.group === 'avoid' ? 'topics' : 'avoid' }, labels[i], mine)
+        if (here.ok) out.confirmed.push(t.rule)
+        else if (mine.length >= MIN_CLIPS && reverse.ok) out.against.push({ rule: t.rule, why: whyText(reverse.proof) })
+      } else if (out.enough && here.ok && here.proof.chance <= PAGE_CHANCE) out[t.group].push({ rule: t.rule, how: t.how, proof: here.proof, why: whyText(here.proof) })
+    })
+    for (const g of Object.values(GROUPS)) out[g] = out[g].sort((a, b) => a.proof.chance - b.proof.chance).slice(0, 3)
+    return out
+  })
+}
+
+/** มีโพสต์ใช้วิเคราะห์กี่โพสต์แยกเพจ — ให้ผู้ใช้เห็นว่าเพจไหนถึงเกณฑ์แยกเพจแล้ว */
+export const pageCounts = (rows) => [...new Set(rows.map((r) => r.key))].map((key) => {
+  const mine = rows.filter((r) => r.key === key)
+  return { key, page: mine[0].page, clips: mine.length, enough: mine.length >= PAGE_CLIPS }
+})
 
 /**
  * วิเคราะห์หนึ่งรอบ: ดึงยอด → AI เสนอลักษณะ → AI (แชตใหม่ ไม่เห็นยอด) ติดป้าย → ตรวจด้วยตัวเลข → เก็บผล
@@ -475,7 +510,7 @@ export async function runAnalysis({ ask, now = Date.now(), log = () => {}, fetch
     log(`AI เสนอ ${traits.length} ข้อ — กำลังตรวจกับยอดจริง`)
     const mixed = shuffle(picked, seeded(now))
     const labels = parseLabels(await ask(labelPrompt(mixed, traits)), mixed, traits.length)
-    const result = { id: randomUUID(), at: now, version: 2, clips: picked.length, topics: [], avoid: [], script: [], dropped: [], groups: groupTable(picked), pages: pageFacts(picked) }
+    const result = { id: randomUUID(), at: now, version: 2, clips: picked.length, topics: [], avoid: [], script: [], dropped: [], groups: groupTable(picked), pages: pageFacts(picked), byPage: pageResults(traits, labels, picked) }
     traits.forEach((t, i) => {
       const check = labels[i] ? checkTrait(t, labels[i], picked) : { ok: false, reason: 'AI ไม่ได้ติดป้ายข้อนี้' }
       if (check.ok) result[t.group].push({ rule: t.rule, how: t.how, proof: check.proof, why: whyText(check.proof) })
@@ -489,7 +524,9 @@ export async function runAnalysis({ ask, now = Date.now(), log = () => {}, fetch
       else s.pending = result
     })
     const applied = state.active?.id === result.id
-    log(`วิเคราะห์แล้ว (${picked.length} โพสต์) ตัวเลขรองรับ ${kept}/${traits.length} ข้อ — ${applied ? 'ใช้ผลกับคลิปต่อไปแล้ว' : kept ? 'รอกดใช้ในแท็บวิเคราะห์' : 'ยังบอกทิศทางไม่ได้'}`)
+    const own = result.byPage.reduce((n, p) => n + p.topics.length + p.avoid.length + p.script.length, 0)
+    for (const p of result.byPage) log(`เพจ ${p.page}: ${p.clips} โพสต์ · ${p.enough ? `ข้อเฉพาะเพจ ${p.topics.length + p.avoid.length + p.script.length} ข้อ` : `ยังไม่ถึง ${PAGE_CLIPS} ใช้ข้อรวม`}${p.against.length ? ` · ไม่ใช้ข้อรวม ${p.against.length} ข้อ (กลับด้าน)` : ''}`)
+    log(`วิเคราะห์แล้ว (${picked.length} โพสต์) ตัวเลขรองรับ ${kept}/${traits.length} ข้อ${own ? ` + เฉพาะเพจ ${own} ข้อ` : ''} — ${applied ? 'ใช้ผลกับคลิปต่อไปแล้ว' : kept || own ? 'รอกดใช้ในแท็บวิเคราะห์' : 'ยังบอกทิศทางไม่ได้'}`)
     return { result, applied }
   } catch (err) {
     updateState((s) => { s.error = { message: err.message, at: now } })
@@ -507,15 +544,33 @@ export function activeInsights(now = Date.now()) {
   return s.enabled && hasRules(s.active) && now - s.active.at < STALE_DAYS * DAY ? s.active : null
 }
 
+/**
+ * ข้อที่ใช้กับคลิปของเพจนี้ = ข้อเฉพาะเพจ + ข้อรวม (ตัดข้อที่เพจนี้ตัวเลขกลับด้าน) · ไม่รู้เพจ = ข้อรวมอย่างเดียว
+ * scope = บอกผู้ใช้ว่าแยกเพจแค่ไหน · ไม่เหลือข้อไหนเลย = null
+ */
+export function insightsFor(page = null, now = Date.now()) {
+  const a = activeInsights(now)
+  if (!a) return null
+  const p = page ? a.byPage?.find((x) => x.key === page) : null
+  const skip = new Set(p?.against?.map((x) => x.rule))
+  const merge = (g) => [...(p?.[g] ?? []).map((x) => ({ ...x, own: true })), ...(a[g] ?? []).filter((x) => !skip.has(x.rule))]
+  const out = { id: a.id, at: a.at, clips: a.clips, topics: merge('topics'), avoid: merge('avoid'), script: merge('script') }
+  out.scope = !page ? 'ข้อรวมทุกเพจ'
+    : !a.byPage ? 'ผลรอบนี้ยังไม่แยกเพจ ใช้ข้อรวมทุกเพจ'
+    : !p ? 'เพจนี้ยังไม่มีโพสต์ในผลรอบนี้ ใช้ข้อรวมทุกเพจ'
+    : [p.enough ? (ruleGroups(p) ? 'มีข้อเฉพาะเพจนี้' : 'เพจนี้ไม่มีข้อเฉพาะ ใช้ข้อรวมทุกเพจ') : `เพจนี้มี ${p.clips} โพสต์ ยังไม่ถึง ${PAGE_CLIPS} ใช้ข้อรวมทุกเพจ`, skip.size && `ไม่ใช้ข้อรวม ${skip.size} ข้อเพราะเพจนี้ตัวเลขกลับด้าน`].filter(Boolean).join(' · ')
+  return ruleGroups(out) ? out : null
+}
+
 /** คลิปใหม่จะใช้ผลวิเคราะห์ (guided) หรือลองอิสระ (explore) — ไม่มีผลให้ใช้ = off */
-export function pickMode({ rand = Math.random, now = Date.now() } = {}) {
-  const active = activeInsights(now)
+export function pickMode({ rand = Math.random, now = Date.now(), page = null } = {}) {
+  const active = insightsFor(page, now)
   return active ? { mode: rand() < EXPLORE_RATE ? 'explore' : 'guided', id: active.id, clips: active.clips } : { mode: 'off', id: null }
 }
 
 /** ข้อความแนวทางสำหรับ prompt — kind: 'topics' | 'script' · ไม่มีผลให้ใช้ = '' */
-export function insightsText(kind, { now = Date.now() } = {}) {
-  const a = activeInsights(now)
+export function insightsText(kind, { now = Date.now(), page = null } = {}) {
+  const a = insightsFor(page, now)
   if (!a) return ''
   const list = (items) => (items ?? []).map((x) => `- ${x.rule}${x.how ? ` (${x.how})` : ''}${x.why ? ` · เหตุผล: ${x.why}` : ''}`).join('\n')
   if (kind === 'script') return list(a.script)
@@ -525,16 +580,18 @@ export function insightsText(kind, { now = Date.now() } = {}) {
 /**
  * คลิปนี้ใช้ผลวิเคราะห์อะไรบ้าง — เขียนลงบันทึกและ autopilot.json ให้แผงข้างแสดง
  * mode: guided | explore | off · topicMode = โหมดตอนคิดหัวข้อ (null = พิมพ์หัวข้อเอง)
+ * page = { key, name } เพจที่ทำคลิปนี้ให้ · topicPage = เพจตอนคิดหัวข้อ (ปกติเพจเดียวกัน)
  */
-export function analysisUse({ topicMode = null, scriptExplores = false, now = Date.now() } = {}) {
+export function analysisUse({ topicMode = null, scriptExplores = false, now = Date.now(), page = null, topicPage = page } = {}) {
   const s = loadState()
-  const a = activeInsights(now)
-  const base = { at: s.active?.at ?? null, checkedAt: s.lastAttemptAt, clips: a?.clips ?? 0, topics: [], avoid: [], script: [] }
-  if (!a) return { ...base, mode: 'off', note: !s.enabled ? 'ปิดโหมดวิเคราะห์อยู่' : s.pending && hasRules(s.pending) ? 'มีผลวิเคราะห์รอกดใช้ในแท็บวิเคราะห์' : s.error?.message ?? 'ยังไม่มีผลวิเคราะห์ให้ใช้' }
+  const a = insightsFor(page?.key, now)
+  const base = { at: s.active?.at ?? null, checkedAt: s.lastAttemptAt, clips: a?.clips ?? 0, topics: [], avoid: [], script: [], page: page?.name ?? null, scope: a?.scope ?? '' }
+  if (!a) return { ...base, mode: 'off', note: activeInsights(now) ? 'ผลรอบนี้ไม่มีข้อที่ใช้กับเพจนี้ได้' : !s.enabled ? 'ปิดโหมดวิเคราะห์อยู่' : s.pending && hasRules(s.pending) ? 'มีผลวิเคราะห์รอกดใช้ในแท็บวิเคราะห์' : s.error?.message ?? 'ยังไม่มีผลวิเคราะห์ให้ใช้' }
   if (topicMode === 'explore' || scriptExplores) return { ...base, mode: 'explore', note: `คลิปนี้ลองแนวเดิมไว้เทียบ (ราว ${Math.round(EXPLORE_RATE * 100)}% ของคลิป)` }
-  const rules = (list) => (list ?? []).map((x) => x.rule)
+  const rules = (list) => (list ?? []).map((x) => (x.own ? `${x.rule} (เฉพาะเพจนี้)` : x.rule))
   const useTopics = topicMode === 'guided'
-  return { ...base, mode: 'guided', topics: useTopics ? rules(a.topics) : [], avoid: useTopics ? rules(a.avoid) : [], script: rules(a.script), note: useTopics && !a.topics?.length && !a.avoid?.length ? 'ผลรอบนี้ไม่มีข้อเรื่องเลือกหัวข้อ ใช้กับบทอย่างเดียว' : '' }
+  const t = topicPage?.key === page?.key ? a : insightsFor(topicPage?.key, now) ?? a
+  return { ...base, mode: 'guided', topics: useTopics ? rules(t.topics) : [], avoid: useTopics ? rules(t.avoid) : [], script: rules(a.script), note: useTopics && !t.topics.length && !t.avoid.length ? 'ผลรอบนี้ไม่มีข้อเรื่องเลือกหัวข้อ ใช้กับบทอย่างเดียว' : '' }
 }
 
 const shortTime = (ms) => new Date(ms).toLocaleString('th-TH', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
@@ -543,7 +600,7 @@ export function useLines(use, kind) {
   if (use.mode !== 'guided') return [`🔎 วิเคราะห์ยอด: ${use.note}`]
   const rules = kind === 'script' ? use.script.map((r) => `✍️ ${r}`) : [...use.topics.map((r) => `✅ ${r}`), ...use.avoid.map((r) => `⛔ ${r}`)]
   const what = kind === 'script' ? 'บท' : 'เลือกหัวข้อ'
-  return [`🔎 ใช้ผลวิเคราะห์ ${use.clips} โพสต์ (${shortTime(use.at)}) กับ${what}: ${rules.length ? `${rules.length} ข้อ` : `ไม่มีข้อ${kind === 'topics' ? 'เรื่องหัวข้อ — จะใช้ตอนเขียนบท' : 'เรื่องบท'}`}`, ...rules.map((r) => `   ${r}`)]
+  return [`🔎 ใช้ผลวิเคราะห์ ${use.clips} โพสต์ (${shortTime(use.at)}) กับ${what}${use.page ? `ของเพจ ${use.page} (${use.scope})` : ''}: ${rules.length ? `${rules.length} ข้อ` : `ไม่มีข้อ${kind === 'topics' ? 'เรื่องหัวข้อ — จะใช้ตอนเขียนบท' : 'เรื่องบท'}`}`, ...rules.map((r) => `   ${r}`)]
 }
 
 /** คลิปนี้ถูกกำหนดให้ลองอิสระหรือไม่ (จำไว้ตอนคิดหัวข้อ — ทำต่อจากที่ค้างก็ต้องได้ผลเดิม) */

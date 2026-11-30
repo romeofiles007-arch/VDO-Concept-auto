@@ -8,6 +8,7 @@ import { artStyleOf, artBodyRule, artImageRule, artFlowNote, artIsPhoto, artPast
 const hasCharacterRef = () => !!activeCharacter()?.images.length
 
 import { insightsText, clipExplores } from './analysis.mjs'
+import { plannedPage } from './posting.mjs'
 import * as shared from '../../extension/prompts.js'
 
 export const { cleanScript, parseTopics, GENRES } = shared
@@ -29,7 +30,7 @@ export function scoredTopicsPrompt(config, { avoid = [], seen = [], insights = '
 }
 
 export function scriptPrompt(config, title) {
-  return shared.scriptPrompt(blueprint(config), title, { ...config.script, insights: clipExplores(slugify(title)) ? '' : insightsText('script') })
+  return shared.scriptPrompt(blueprint(config), title, { ...config.script, insights: clipExplores(slugify(title)) ? '' : insightsText('script', { page: plannedPage(slugify(title))?.key }) })
 }
 
 

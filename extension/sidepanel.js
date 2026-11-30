@@ -1094,7 +1094,8 @@ function setBadge(auto) {
 /** คลิปนี้ใช้ผลวิเคราะห์ยอดเพจข้อไหน (autopilot.json → analysis ตั้งตอนเขียนบท) — คลิปก่อนมีโหมดนี้ไม่แสดง */
 function showAnalysisUse(status) {
   let box = document.getElementById('autoAnalysis')
-  const use = status?.analysis
+  const page = status?.page?.name
+  const use = status?.analysis ?? (page ? { mode: 'none', topics: [], avoid: [], script: [] } : null)
   if (!use) {
     if (box) box.hidden = true
     return
@@ -1105,8 +1106,9 @@ function showAnalysisUse(status) {
   }
   box.hidden = false
   const rules = [...use.topics.map((r) => `✅ ${r}`), ...use.avoid.map((r) => `⛔ ${r}`), ...use.script.map((r) => `✍️ ${r}`)]
-  const head = use.mode === 'guided' ? `🔎 คลิปนี้ใช้ผลวิเคราะห์ ${use.clips} โพสต์ · ${rules.length} ข้อ` : `🔎 คลิปนี้ไม่ใช้ผลวิเคราะห์ — ${use.note}`
-  const text = [head, ...rules, use.mode === 'guided' ? use.note : ''].filter(Boolean)
+  const why = use.mode === 'guided' ? `🔎 คลิปนี้ใช้ผลวิเคราะห์ ${use.clips} โพสต์ · ${rules.length} ข้อ` : use.mode === 'none' ? '' : `🔎 คลิปนี้ไม่ใช้ผลวิเคราะห์ — ${use.note}`
+  const head = [page && `🎯 ทำเพื่อเพจ ${page}`, why].filter(Boolean).join(' · ')
+  const text = [head, use.mode === 'guided' ? use.scope : '', ...rules, use.mode === 'guided' ? use.note : ''].filter(Boolean)
   if (box.dataset.text === text.join('|')) return // วาดใหม่เฉพาะเมื่อเปลี่ยน — ไม่งั้นกล่องที่กางไว้หุบเอง
   box.dataset.text = text.join('|')
   box.replaceChildren(
