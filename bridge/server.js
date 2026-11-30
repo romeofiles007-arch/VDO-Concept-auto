@@ -20,6 +20,7 @@ import { createUi } from './ui.js'
 import { watchBridgeCode, extensionVersion, extensionManifestVersion } from './selfupdate.js'
 import { createUpdater } from './update.js'
 import { createPosting } from './posting.js'
+import { createAnalysis } from './analysis.js'
 import { createKeepAwake } from './keepawake.js'
 import { createHalt, HALTED_MESSAGE } from './halt.js'
 import { createChromeWake } from './chrome-wake.js'
@@ -192,11 +193,27 @@ function enqueue(agent, kind, payload) {
   return job
 }
 
+function cancelJob(id, reason) {
+  const job = jobs.get(id)
+  if (!job) return null
+  if (job.status === 'queued' || job.status === 'running') {
+    job.status = 'error'
+    job.error = reason || 'ยกเลิกจาก pipeline'
+    job.cancelled = true
+    job.touchedAt = Date.now()
+    saveJobs()
+    log(`ยกเลิก ${job.kind} (${job.id.slice(0, 8)}): ${job.error}`)
+  }
+  return job
+}
+
 // อัปเดตจาก GitHub — ห้ามดึงโค้ดใหม่ระหว่างมีงานค้าง (workInProgress ประกาศด้านล่าง เรียกตอนใช้งานจริงเท่านั้น)
 const updater = createUpdater({ log, busy: () => busyReason() })
 const ui = createUi({ jobs, enqueue, lastPoll, token: TOKEN, port: PORT, json, readBody, log, recentLog: () => recentLog, updater, scheduler: PORT === 8765, halt })
 // โหมดโพสต์อัตโนมัติ (แผนกนกนางนวล) — ตัวตั้งเวลาโพสต์วนเฉพาะ bridge ตัวจริง
 const posting = createPosting({ jobs, enqueue, json, readBody, log, port: PORT, token: TOKEN, pipelineBusy: () => ui.busy(), scheduler: PORT === 8765, halted: () => halt.on() })
+// โหมดวิเคราะห์ยอดเพจ — เก็บยอดรายวัน + ปุ่มวิเคราะห์ในแผงข้าง
+const analysis = createAnalysis({ jobs, enqueue, json, readBody, log, port: PORT, token: TOKEN, pipelineBusy: () => ui.busy(), scheduler: PORT === 8765, halted: () => halt.on(), cancelJob })
 // 🏭 ผลิตต่อเนื่อง: คลิปเสร็จ → จ่อคิวโพสต์ทันที
 ui.production.onClipReady = (slug, mode) => posting.enqueueAuto(slug, mode)
 
@@ -206,6 +223,7 @@ const server = createServer(async (req, res) => {
 
   if (req.method === 'OPTIONS') return json(res, 204, {})
   if (path === '/health') return json(res, 200, { ok: true, jobs: jobs.size, waiting: waiting.length })
+  if (await analysis.handle(req, res, url)) return // เฉพาะ /api/analysis*
   if (await posting.handle(req, res, url)) return // ก่อน ui — รับเฉพาะ /api/posting* และหน้า callback ของ Google
   if (await ui.handle(req, res, url)) return
 
@@ -242,16 +260,8 @@ const server = createServer(async (req, res) => {
 
     if (req.method === 'POST' && path === '/cancel') {
       const { id, reason } = await readBody(req)
-      const job = jobs.get(id)
+      const job = cancelJob(id, reason)
       if (!job) return json(res, 404, { error: 'ไม่พบงานนี้' })
-      if (job.status === 'queued' || job.status === 'running') {
-        job.status = 'error'
-        job.error = reason || 'ยกเลิกจาก pipeline'
-        job.cancelled = true
-        job.touchedAt = Date.now()
-        saveJobs()
-        log(`ยกเลิก ${job.kind} (${job.id.slice(0, 8)}): ${job.error}`)
-      }
       return json(res, 200, { ok: true, status: job.status })
     }
 
@@ -379,7 +389,7 @@ const server = createServer(async (req, res) => {
 // นับเฉพาะงานของแท็บจริง — งานทดสอบ (agent x / cancel-test / flow-selftest) ที่ค้างไว้เคยขวางไม่ให้ bridge รีสตาร์ทรับโค้ดใหม่
 const REAL_AGENTS = new Set(['chatgpt', 'gemini', 'flow', 'meta'])
 const liveJob = (j) => REAL_AGENTS.has(j.agent) && (j.status === 'running' || (j.status === 'queued' && Date.now() - j.createdAt < 30 * 60_000))
-const workInProgress = () => ui.busy() || posting.busy() || [...jobs.values()].some(liveJob)
+const workInProgress = () => ui.busy() || posting.busy() || analysis.busy() || [...jobs.values()].some(liveJob)
 
 /**
  * งานที่ค้างอยู่เป็นภาษาคน (null = ว่าง) — ให้ปุ่มอัปเดตบอกได้ว่ารออะไร
@@ -388,6 +398,7 @@ const workInProgress = () => ui.busy() || posting.busy() || [...jobs.values()].s
 function busyReason() {
   if (ui.busy()) return 'กำลังทำคลิปอยู่'
   if (posting.busy()) return 'กำลังโพสต์หรืออัปคลิปขึ้น Google Drive'
+  if (analysis.busy()) return 'กำลังเก็บยอดหรือวิเคราะห์เพจ'
   const job = [...jobs.values()].find(liveJob)
   if (!job) return null
   const label = String(job.payload?.label ?? '')

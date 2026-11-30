@@ -14,6 +14,7 @@
  *
  *   node pipeline/autopilot.mjs "<หัวข้อ>" [--lang th|en] [--title-lang th|en] [--minutes 5]
  */
+import { dueToday, runAnalysis, pickMode, insightsText } from './lib/analysis.mjs'
 import { PENDING_USAGE, adoptPendingUsage } from './lib/usage.mjs'
 import { spawn } from 'node:child_process'
 import { existsSync, readFileSync, writeFileSync, statSync, readdirSync, mkdirSync, renameSync, copyFileSync, unlinkSync } from 'node:fs'
@@ -59,17 +60,30 @@ if (!title && !autoTopic) {
 
 // ── แผนกคิดหัวข้อ (เฉพาะ --auto-topic): ChatGPT เสนอ 5 หัวข้อพร้อมคะแนน → เลือกคะแนนสูงสุดที่ยังไม่เคยทำ ──
 let topicPick = null
+let analysis = null
 if (autoTopic) {
   const { listDoneTitles, listSeenTitles, addSeenTitles } = await import('./lib/topics.mjs')
   const done = listDoneTitles()
   const seen = listSeenTitles()
   console.log('▶ แผนกคิดหัวข้อ')
   console.log(`   แนว: ${!config.script.genre || config.script.genre === 'mix' ? 'สุ่มหลากหลายแนว' : config.script.genre}`)
-  console.log('   ChatGPT กำลังเสนอหัวข้อและให้คะแนน…')
   await requireBridge()
+  // วิเคราะห์ยอดของเพจวันละรอบ ตอนเริ่มคลิปแรกของวัน (Chrome ของโปรเจกต์นี้เปิดอยู่แน่ และไม่ชนคิวโปรเจกต์อื่น) · ล้มไม่ขวางการทำคลิป
+  if (dueToday()) {
+    console.log('   วิเคราะห์ยอดของคลิปที่โพสต์แล้ว (วันละรอบ)…')
+    await runAnalysis({
+      log: (t) => console.log(`   ${t}`),
+      ask: (prompt) => promptChatGPT(prompt, 'วิเคราะห์ยอดเพจ', { timeoutMs: 10 * 60_000 }),
+    }).catch((err) => console.warn(`   วิเคราะห์ไม่สำเร็จ: ${err.message} — ทำคลิปต่อตามปกติ`))
+  }
+  analysis = pickMode()
+  const insights = analysis.mode === 'guided' ? insightsText('topics') : ''
+  if (analysis.mode === 'guided') console.log(`   ใช้แนวทางจากยอดดูจริง ${analysis.clips} โพสต์`)
+  else if (analysis.mode === 'explore') console.log('   คลิปนี้ลองแนวอิสระ ไม่ใช้ผลวิเคราะห์ (ราว 30% ของคลิป)')
+  console.log('   ChatGPT กำลังเสนอหัวข้อและให้คะแนน…')
   let topics = []
   for (let attempt = 1; attempt <= 3 && !topics.length; attempt++) {
-    const result = await promptChatGPT(scoredTopicsPrompt(config, { avoid: done, seen }), 'คิดหัวข้อ + ให้คะแนน', { timeoutMs: 20 * 60_000 })
+    const result = await promptChatGPT(scoredTopicsPrompt(config, { avoid: done, seen, insights }), 'คิดหัวข้อ + ให้คะแนน', { timeoutMs: 20 * 60_000 })
       .then((text) => ({ text }), (err) => ({ error: err }))
     const doneSlugs = new Set(done.map(slugify))
     topics = parseScoredTopics(result?.text ?? '').filter((t) => !doneSlugs.has(slugify(t.title)))
@@ -84,7 +98,7 @@ if (autoTopic) {
   }
   for (const t of topics) console.log(`   ${String(t.score).padStart(3)} คะแนน · ${t.title}${t.why ? ` — ${t.why}` : ''}`)
   addSeenTitles(topics.map((t) => t.title))
-  topicPick = { chosen: topics[0], candidates: topics, at: Date.now() }
+  topicPick = { chosen: topics[0], candidates: topics, at: Date.now(), analysis }
   title = topics[0].title
   console.log(`   เลือก: ${title} (${topics[0].score} คะแนน)`)
 }

@@ -136,7 +136,7 @@ const BUDDHIST_ANGLES = [
 ]
 const pickAngles = (n, genre) => [...(isBuddhist(genre) ? BUDDHIST_ANGLES : ANGLES)].sort(() => Math.random() - 0.5).slice(0, n)
 
-export function scoredTopicsPrompt(blueprint, { titleLanguage = 'th', minutes = 5, avoid = [], seen = [], genre = 'mix' } = {}) {
+export function scoredTopicsPrompt(blueprint, { titleLanguage = 'th', minutes = 5, avoid = [], seen = [], genre = 'mix', insights = '' } = {}) {
   const title = lang(titleLanguage)
   return `${blueprint}
 
@@ -148,7 +148,7 @@ export function scoredTopicsPrompt(blueprint, { titleLanguage = 'th', minutes = 
 ${genreRule(genre)}
 ใช้มุมเล่าข้อละแบบ (ห้ามซ้ำกัน): ${pickAngles(5, genre).map((a, i) => `${i + 1}) ${a}`).join(' · ')}
 ${avoid.length ? `\nห้ามซ้ำหรือคล้ายกับหัวข้อที่ทำคลิปไปแล้ว:\n${avoid.map((t) => `- ${t}`).join('\n')}\n` : ''}${seen.length ? `\nหัวข้อเหล่านี้เคยเสนอไปแล้ว — ห้ามเสนอซ้ำ และห้ามเป็นสิ่งของ/เหตุการณ์/ปรากฏการณ์เดียวกันที่แค่เปลี่ยนถ้อยคำ ให้หาเรื่องใหม่ที่ยังไม่อยู่ในรายการ:\n${seen.slice(0, 80).map((t) => `- ${t}`).join('\n')}\n` : ''}
-ให้คะแนนแต่ละหัวข้อ 1–10 อย่างตรงไปตรงมา (ห้ามให้ทุกข้อเท่ากัน):
+${insightsRule(insights, 'topics')}ให้คะแนนแต่ละหัวข้อ 1–10 อย่างตรงไปตรงมา (ห้ามให้ทุกข้อเท่ากัน):
 - Hook = เห็นชื่อแล้วอยากกดดูทันทีแค่ไหน (ความสงสัย อารมณ์ ความขัดแย้งกับความเชื่อเดิม)
 - Search = คนค้นหา/สนใจเรื่องนี้ได้ต่อเนื่องแค่ไหน (evergreen หรือกระแสที่ยังแรง)
 - Visual = เล่าด้วยภาพการ์ตูนเปลี่ยนทุก 2–3 วินาทีได้สนุกแค่ไหน
@@ -198,7 +198,7 @@ export function lengthLabel(minutes) {
   return sec % 60 ? `${m} นาที ${sec % 60} วินาที` : `${m} นาที`
 }
 
-export function scriptPrompt(blueprint, title, { language = 'th', targetMinutes = 10, wordsPerMinute = 150, engage = true } = {}) {
+export function scriptPrompt(blueprint, title, { language = 'th', targetMinutes = 10, wordsPerMinute = 150, engage = true, insights = '' } = {}) {
   const words = Math.round(targetMinutes * wordsPerMinute)
   const vo = lang(language)
   return `${blueprint}
@@ -213,7 +213,7 @@ export function scriptPrompt(blueprint, title, { language = 'th', targetMinutes 
 
 ความยาวเป้าหมาย ${lengthLabel(targetMinutes)} ≈ ${language === 'zh' ? Math.round(words * HAN_CHARS_PER_WORD) : words} ${vo.unit}${language === 'zh' ? `\n\n${ZH_RULES}` : ''}
 
-ข้อกำหนดของ output — สำคัญมาก อ่านให้ครบ:
+${insightsRule(insights, 'script')}ข้อกำหนดของ output — สำคัญมาก อ่านให้ครบ:
 - ตอบเป็น narration ล้วนในแชตโดยตรง อย่าสร้างไฟล์ให้ดาวน์โหลด
 - ห้ามใส่ code block, markdown, หัวข้อ, bullet, visual cue, stage direction, วงเล็บกำกับ
 - ห้ามมีคำนำหรือคำปิดท้ายใดๆ นอกจากตัว narration
@@ -416,3 +416,12 @@ export const ART_STYLES = {
 delete ART_STYLES.chinese
 
 export const isPhotoStyle = (style) => ART_STYLES[style]?.photo === true
+
+/** แนวทางจากยอดดูจริงของเพจ (โหมดวิเคราะห์ pipeline/lib/analysis.mjs) — ใช้ได้เท่าที่ไม่ขัดกฎอื่นใน prompt */
+export function insightsRule(insights, kind) {
+  if (!insights) return ''
+  return `
+**แนวทางจากยอดดูจริงของเพจเรา** — ${kind === 'script' ? 'ใช้กับวิธีเปิดเรื่องและเขียนบท' : 'ใช้เลือกเรื่อง ตั้งชื่อ และให้คะแนน'} เท่าที่ไม่ขัดกับกฎอื่นในคำสั่งนี้ ถ้าขัดให้ยึดกฎอื่น และห้ามทำเรื่องเดิมซ้ำ:
+${insights}
+`
+}

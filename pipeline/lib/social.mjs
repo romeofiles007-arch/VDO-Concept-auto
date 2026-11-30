@@ -97,6 +97,44 @@ export async function facebookUpload({ pageId, token, file, title, description }
 
 // ── YouTube ───────────────────────────────────────────────────────
 
+/**
+ * ยอดของวิดีโอ 1 โพสต์ (อ่านอย่างเดียว — ต้องมี read_insights ในโทเค็น ไม่มีก็ได้แค่วิว/ไลก์/คอมเมนต์)
+ * กราฟคนดูค้าง 41 จุด (0–40) = ทุก 2.5% ของคลิป · err.fatal = โทเค็น/ลิมิต โพสต์อื่นของเพจก็ดึงไม่ได้
+ */
+export async function facebookVideoStats({ postId, token }, { fetchImpl = fetch } = {}) {
+  const get = async (fields) => {
+    const res = await fetchImpl(`${GRAPH}/${encodeURIComponent(postId)}?fields=${fields}`, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(30_000) })
+    if (res.ok) return res.json()
+    const code = (await res.clone().json().catch(() => null))?.error?.code
+    const error = await failure(res, 'facebook')
+    error.fatal = [4, 17, 32, 190, 613].includes(code)
+    throw error
+  }
+  const basic = 'views,length,likes.summary(true).limit(0),comments.summary(true).limit(0)'
+  // ไม่มีสิทธิ์ดูสถิติละเอียด → เอาเท่าที่ได้
+  const v = await get(`${basic},video_insights{name,values}`).catch((err) => {
+    if (err.fatal) throw err
+    return get(basic)
+  })
+  const m = Object.fromEntries((v.video_insights?.data ?? []).map((x) => [x.name, x.values?.[0]?.value]))
+  const ms = m.post_video_avg_time_watched ?? m.total_video_avg_time_watched
+  const graph = m.post_video_retention_graph ?? m.total_video_retention_graph
+  const hold = (i) => (graph && Object.keys(graph).length === 41 ? graph[i] ?? null : null)
+  const social = m.post_video_social_actions ?? m.total_video_stories_by_action_type ?? {}
+  return {
+    views: v.views ?? m.fb_reels_total_plays ?? m.total_video_views ?? null,
+    seconds: v.length ?? null,
+    avgWatchSec: ms != null ? ms / 1000 : null,
+    hold10: hold(4),
+    hold50: hold(20),
+    curve: hold(0) == null ? null : Array.from({ length: 41 }, (_, i) => Math.round((graph[i] ?? 0) * 1000) / 1000),
+    likes: v.likes?.summary?.total_count ?? 0,
+    comments: v.comments?.summary?.total_count ?? 0,
+    shares: Number(social.SHARE ?? social.share ?? 0),
+    followers: m.post_video_followers ?? null,
+  }
+}
+
 export function youtubeAuthUrl({ clientId, redirectUri, state, scopes = YOUTUBE_SCOPES }) {
   const q = new URLSearchParams({
     client_id: clientId,
@@ -139,6 +177,22 @@ async function youtubeChannel(accessToken, fetchImpl) {
 export async function youtubeAccessToken({ clientId, clientSecret, refreshToken }, { fetchImpl = fetch } = {}) {
   const tok = await tokenRequest({ client_id: clientId, client_secret: clientSecret, refresh_token: refreshToken, grant_type: 'refresh_token' }, fetchImpl)
   return tok.access_token
+}
+
+/** ยอดของคลิปในช่อง (วิว ไลก์ คอมเมนต์) ทีละ 50 คลิป → { videoId: ยอด } · ใช้สิทธิ์ youtube.readonly ที่มีอยู่ */
+export async function youtubeStats({ clientId, clientSecret, refreshToken, ids }, { fetchImpl = fetch } = {}) {
+  const accessToken = await youtubeAccessToken({ clientId, clientSecret, refreshToken }, { fetchImpl })
+  const out = {}
+  for (let i = 0; i < ids.length; i += 50) {
+    const res = await fetchImpl(`${YT_API}/videos?part=statistics,contentDetails&maxResults=50&id=${ids.slice(i, i + 50).map(encodeURIComponent).join(',')}`, { headers: { authorization: `Bearer ${accessToken}` } })
+    if (!res.ok) throw await failure(res, 'youtube')
+    for (const v of (await res.json()).items ?? []) {
+      const [, h = 0, min = 0, s = 0] = /^PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?$/.exec(v.contentDetails?.duration ?? '') ?? []
+      const n = (k) => Number(v.statistics?.[k] ?? 0)
+      out[v.id] = { views: n('viewCount'), seconds: Number(h) * 3600 + Number(min) * 60 + Number(s) || null, likes: n('likeCount'), comments: n('commentCount'), shares: 0 }
+    }
+  }
+  return out
 }
 
 /** ชื่อคลิป YouTube: ไม่เกิน 100 ตัวอักษร ห้ามมี < > */

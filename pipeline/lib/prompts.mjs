@@ -1,12 +1,13 @@
 import { readFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
-import { ROOT, loadConfig } from './config.mjs'
+import { ROOT, loadConfig, slugify } from './config.mjs'
 import { activeCharacter, characterFlowNote, bodyStyleRule, bodyStyleFlowNote } from './character.mjs'
 import { artStyleOf, artBodyRule, artImageRule, artFlowNote, artIsPhoto, artPastNote } from './art_style.mjs'
 
 /** ผู้ใช้แนบรูปตัวละครไว้ไหม — ลายเส้นบางแบบมีกฎตัวละครคนละชุดระหว่างแนบ/ไม่แนบ */
 const hasCharacterRef = () => !!activeCharacter()?.images.length
 
+import { insightsText, clipExplores } from './analysis.mjs'
 import * as shared from '../../extension/prompts.js'
 
 export const { cleanScript, parseTopics, GENRES } = shared
@@ -23,12 +24,12 @@ export function topicsPrompt(config) {
 export const { parseScoredTopics } = shared
 
 /** หัวข้อพร้อมคะแนน — ชื่อหัวข้อใช้ภาษาเดียวกับเสียงพากย์ของคลิป */
-export function scoredTopicsPrompt(config, { avoid = [], seen = [] } = {}) {
-  return shared.scoredTopicsPrompt(blueprint(config), { titleLanguage: config.script.language, minutes: config.script.targetMinutes, avoid, seen, genre: config.script.genre })
+export function scoredTopicsPrompt(config, { avoid = [], seen = [], insights = '' } = {}) {
+  return shared.scoredTopicsPrompt(blueprint(config), { titleLanguage: config.script.language, minutes: config.script.targetMinutes, avoid, seen, genre: config.script.genre, insights })
 }
 
 export function scriptPrompt(config, title) {
-  return shared.scriptPrompt(blueprint(config), title, config.script)
+  return shared.scriptPrompt(blueprint(config), title, { ...config.script, insights: clipExplores(slugify(title)) ? '' : insightsText('script') })
 }
 
 

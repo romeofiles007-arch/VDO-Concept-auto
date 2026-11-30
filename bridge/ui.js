@@ -403,7 +403,8 @@ export function createUi({ jobs, enqueue, lastPoll, token, port, json, readBody,
       if (path === '/api/topics/history') {
         const { listDoneTitles, listSeenTitles, addSeenTitles } = await import('../pipeline/lib/topics.mjs')
         if (req.method === 'POST') addSeenTitles((await readBody(req)).titles ?? [])
-        return json(res, 200, { done: listDoneTitles(), seen: listSeenTitles() }), true
+        const { insightsText } = await import('../pipeline/lib/analysis.mjs')
+        return json(res, 200, { done: listDoneTitles(), seen: listSeenTitles(), insights: insightsText('topics') }), true
       }
 
       if (req.method === 'GET' && path === '/api/projects') {

@@ -105,6 +105,7 @@ export function initPosting({ api, localApp }) {
   let groups = splitQueue([]) // กลุ่มของรอบวาดล่าสุด — การ์ดใช้ถามเวลา/ผลของปลายทางที่กำลังดู
   let timer = null
   let busy = false
+  let ana = null // ข้อมูลแท็บวิเคราะห์ (/api/analysis) — โหลดตอนเปิดแท็บ
   const openVideos = new Set() // id ของคลิปที่กางดูวิดีโอไว้ — คงไว้ข้ามการวาดใหม่
   const openCats = new Set() // บัญชีที่กางรายการหมวดไว้
   const openSlots = new Set() // บัญชีที่กางเวลาโพสต์ของเพจไว้
@@ -165,6 +166,7 @@ export function initPosting({ api, localApp }) {
     if (saveTimers.size || catTimers.size) return
     try {
       data = await api(app, '/api/posting')
+      if (tab === 'analysis') ana = await api(app, '/api/analysis')
       render()
     } catch {}
   }
@@ -205,9 +207,10 @@ export function initPosting({ api, localApp }) {
         ['review', 'รอตั้งเวลา', groups.review.length],
         ['scheduled', 'ตั้งเวลาแล้ว', groups.scheduled.length],
         ['posted', 'โพสต์แล้ว', groups.posted.length, failed],
+        ['analysis', 'วิเคราะห์', null],
         ['settings', 'ตั้งค่า', null],
       ].map(([id, label, n, warn]) =>
-        el('button', { type: 'button', role: 'tab', 'aria-pressed': String(tab === id), 'aria-selected': String(tab === id), on: { click: () => { tab = id; render() } } },
+        el('button', { type: 'button', role: 'tab', 'aria-pressed': String(tab === id), 'aria-selected': String(tab === id), on: { click: () => { tab = id; render(); if (id === 'analysis') callAnalysis('/api/analysis') } } },
           label, n != null ? el('span', { className: warn ? 'n bad' : 'n', title: warn ? `${n} คลิป · โพสต์พลาด ${warn}` : undefined }, warn ? `พลาด ${warn}` : String(n)) : null),
       ),
     )
@@ -216,9 +219,10 @@ export function initPosting({ api, localApp }) {
     if (tab === 'review') panel = renderReview(groups.review, groups.rejected)
     else if (tab === 'scheduled') panel = renderScheduled(groups.scheduled)
     else if (tab === 'posted') panel = renderPosted(groups.posted)
+    else if (tab === 'analysis') panel = renderAnalysis()
     else panel = renderSettings()
 
-    body.replaceChildren(...[hero, tabs, tab === 'settings' ? null : destBar(items), statusEl, panel].filter(Boolean))
+    body.replaceChildren(...[hero, tabs, tab === 'settings' || tab === 'analysis' ? null : destBar(items), statusEl, panel].filter(Boolean))
   }
 
   /**
@@ -599,6 +603,99 @@ export function initPosting({ api, localApp }) {
     )
     d.addEventListener('toggle', () => (d.open ? openSlots.add(key) : openSlots.delete(key)))
     return d
+  }
+
+  // ── วิเคราะห์: ยอดของโพสต์ → AI สรุปแนวทาง → ใช้กับหัวข้อและบทรอบถัดไป (bridge/analysis.js) ──
+  async function callAnalysis(path, payload, okText) {
+    try {
+      if (payload) setStatus('กำลังบันทึก…', 'busy')
+      ana = await api(app, path, payload)
+      setStatus(okText ?? '', okText ? 'ok' : '')
+    } catch (err) {
+      setStatus(err.message, 'error')
+    }
+    if (tab === 'analysis') render()
+  }
+
+  const percent = (v) => (v == null ? null : `${Math.round(v * 100)}%`)
+  /** ผลวิเคราะห์ 1 รอบ: คลิปต่อไปทำทางไหน (ทำ / เลิก / เขียนบท) + เพราะตัวเลขไหน · ผลรุ่นแรกไม่มีการตรวจตัวเลข (ไม่มี version) */
+  function insightBody(r) {
+    const sure = (c) => (c < 0.01 ? 'ชัด' : c < 0.05 ? 'ค่อนข้างชัด' : 'แนวโน้มเบื้องต้น')
+    const item = (x) => el('li', {}, el('strong', {}, x.rule),
+      x.how ? el('p', {}, x.how) : null,
+      x.why ? el('p', { className: 'pWhy' }, `เพราะ ${x.why}`) : null,
+      x.proof ? el('p', { className: 'pMeta' }, `เทียบ ${x.proof.with} คลิปที่เป็นแบบนี้ กับ ${x.proof.without} คลิปที่ไม่เป็น · ${sure(x.proof.chance)} (โอกาสบังเอิญราว ${Math.round(x.proof.chance * 100)}%)`) : null,
+      x.proof?.caveat ? el('p', { className: 'pMeta' }, `ระวัง: ${x.proof.caveat}`) : null)
+    const group = (label, items) => (items?.length ? [el('h4', {}, label), el('ul', { className: 'pRules' }, items.map(item))] : [])
+    const any = ['pages', 'topics', 'avoid', 'script'].some((g) => r[g]?.length)
+    return el('div', { className: 'pAi' },
+      r.version ? null : el('p', { className: 'pWarn' }, 'ผลรุ่นแรก ยังไม่ได้ตรวจแต่ละข้อกับตัวเลขจริง'),
+      r.summary ? el('p', {}, r.summary) : null,
+      any ? null : el('p', {}, 'ยังบอกทิศทางไม่ได้ — ไม่มีข้อไหนที่ตัวเลขรองรับพอ'),
+      ...group('📌 หมวดไหนลงเพจไหน (ตั้งเองในหน้าตั้งค่า ระบบไม่ปรับให้)', r.pages),
+      ...group('✅ ทำเรื่องแบบนี้', r.topics),
+      ...group('⛔ เลิกหรือลด', r.avoid),
+      ...group('✍️ เขียนบทแบบนี้', r.script),
+      el('p', { className: 'pMeta' }, `จาก ${r.clips} โพสต์ · ${fmtWhen(r.at)} · เป็นความสัมพันธ์ของตัวเลข ยังไม่ใช่ข้อพิสูจน์ว่าเป็นเหตุ`),
+      r.dropped?.length ? el('details', {}, el('summary', {}, `ตัดทิ้ง ${r.dropped.length} ข้อเพราะตัวเลขไม่รองรับ`), el('ul', {}, r.dropped.map((d) => el('li', {}, `${d.rule} — ${d.reason}`)))) : null,
+    )
+  }
+
+  /** ค่ากลางแยกเพจ/หมวด คิดจากยอดตรงๆ */
+  const groupRow = (g) => el('li', {}, el('strong', {}, `${g.category} · ${g.page}`),
+    el('p', { className: 'pMeta' }, [`${g.clips} คลิป`, `วิวกลาง ${Number(g.views).toLocaleString('th-TH')}`, g.hold10 != null && `อยู่ต่อหลังเปิดเรื่อง ${percent(g.hold10)}`, g.hold50 != null && `ถึงกลางคลิป ${percent(g.hold50)}`, g.watch != null && `ดูเฉลี่ย ${percent(g.watch)}`].filter(Boolean).join(' · ')))
+
+  const postRow = (p) => el('li', {},
+    p.url ? el('a', { href: p.url, target: '_blank', rel: 'noopener' }, p.title) : p.title,
+    el('p', { className: 'pMeta' }, [`${Number(p.views).toLocaleString('th-TH')} วิว (${p.ratio} เท่าของเพจ)`, p.watch != null && `ดูเฉลี่ย ${percent(p.watch)}`, p.hold10 != null && `ยังดูอยู่ช่วงต้น ${percent(p.hold10)}`, p.page].filter(Boolean).join(' · ')))
+
+  function renderAnalysis() {
+    if (!ana) return el('p', { className: 'pEmpty' }, 'กำลังโหลด…')
+    const { limits: l, stats: st, compare: c } = ana
+    const waiting = st.ready < l.enough
+
+    const control = el('section', { className: 'pBox', 'aria-label': 'โหมดวิเคราะห์' },
+      el('h3', {}, 'โหมดวิเคราะห์'),
+      el('label', { className: 'pSwitch' },
+        el('input', { type: 'checkbox', checked: ana.enabled, on: { change: (e) => callAnalysis('/api/analysis/settings', { enabled: e.target.checked }, 'บันทึกแล้ว') } }),
+        el('span', {}, 'วิเคราะห์วันละ 1 รอบ', el('small', {}, 'ทำตอนเริ่มคลิปอัตโนมัติคลิปแรกของวัน · ChatGPT เกินโควตาใช้ Gemini แทน · ปิด = ไม่วิเคราะห์และไม่ใช้ผล'))),
+      el('label', { className: 'pSwitch' },
+        el('input', { type: 'checkbox', checked: ana.apply === 'auto', on: { change: (e) => callAnalysis('/api/analysis/settings', { apply: e.target.checked ? 'auto' : 'review' }, 'บันทึกแล้ว') } }),
+        el('span', {}, 'ใช้ผลเองเมื่อข้อมูลพอ', el('small', {}, `ครบ ${l.enough} โพสต์ขึ้นไปใช้ผลเอง · ปิด = รอให้กดใช้ทุกครั้ง · ราว ${Math.round(l.explore * 100)}% ของคลิปลองแนวอิสระเสมอ`))),
+      el('p', { className: 'hint' }, `เก็บยอดอยู่ ${st.tracked} โพสต์ · อายุครบ ${l.minAgeDays} วัน ใช้วิเคราะห์ได้ ${st.ready} โพสต์${st.collectedAt ? ` · ยอดล่าสุด ${fmtWhen(st.collectedAt)}` : ''}`),
+      st.ready < l.minClips ? el('p', { className: 'pWarn' }, `ต้องมีอย่างน้อย ${l.minClips} โพสต์ถึงจะวิเคราะห์ได้`) : waiting ? el('p', { className: 'pWarn' }, `ยังไม่ถึง ${l.enough} โพสต์ — วิเคราะห์ได้ แต่ต้องกดใช้เอง`) : null,
+      ...(ana.unseen ?? []).map((u) => el('p', { className: 'pWarn' }, `เพจ ${u.page}: ${u.unseen} จาก ${u.total} โพสต์ได้ไม่ถึง 50 วิว — แทบไม่มีคนเห็น ไม่เอามาวิเคราะห์ (เป็นเรื่องการกระจายโพสต์ของเพจ ไม่ใช่เนื้อหา)`)),
+      ...(st.errors ?? []).map((t) => el('p', { className: 'status err' }, t)),
+      ana.error ? el('p', { className: 'status err' }, `รอบล่าสุดไม่สำเร็จ (${fmtWhen(ana.error.at)}): ${ana.error.message}`) : null,
+      el('div', { className: 'pActions' }, el('button', {
+        type: 'button', className: 'primary', disabled: ana.running,
+        on: { click: () => callAnalysis('/api/analysis/run', {}, 'เริ่มวิเคราะห์แล้ว — ผลขึ้นหน้านี้เองเมื่อเสร็จ') },
+      }, ana.running ? 'กำลังวิเคราะห์…' : 'วิเคราะห์ตอนนี้')),
+    )
+
+    const pending = ana.pending && el('section', { className: 'pBox', 'aria-label': 'ผลใหม่' },
+      el('h3', {}, ana.pendingUsable ? 'คลิปต่อไปควรทำแบบนี้ (รอกดใช้)' : 'ผลใหม่ ยังบอกทิศทางไม่ได้'),
+      insightBody(ana.pending),
+      el('div', { className: 'pActions' },
+        ana.pendingUsable ? el('button', { type: 'button', className: 'primary', on: { click: () => callAnalysis('/api/analysis/use', { id: ana.pending.id }, 'ใช้ผลนี้กับคลิปต่อไปแล้ว') } }, 'ใช้กับคลิปต่อไป') : null,
+        el('button', { type: 'button', className: 'ghost', on: { click: () => callAnalysis('/api/analysis/dismiss', { id: ana.pending.id }, 'ไม่ใช้ผลนี้') } }, 'ไม่ใช้')))
+
+    const active = ana.active && el('section', { className: 'pBox', 'aria-label': 'ผลที่ใช้อยู่' },
+      el('h3', {}, ana.using ? 'ทิศทางที่ใช้อยู่' : 'หยุดใช้แล้ว (ปิดโหมดหรือผลเก่าเกินไป)'),
+      insightBody(ana.active),
+      c.guided.clips || c.explore.clips ? el('p', { className: 'hint' }, `ผลจริง (เทียบค่ากลางของเพจ): ใช้แนวทาง ${c.guided.clips} โพสต์ได้ ${c.guided.ratio ?? '-'} เท่า · ลองอิสระ ${c.explore.clips} โพสต์ได้ ${c.explore.ratio ?? '-'} เท่า`) : null,
+      el('div', { className: 'pActions' }, el('button', { type: 'button', className: 'ghost', on: { click: () => callAnalysis('/api/analysis/stop', {}, 'เลิกใช้ผลนี้แล้ว') } }, 'เลิกใช้ผลนี้')))
+
+    const board = ana.best.length ? el('section', { className: 'pBox', 'aria-label': 'ผลงานของโพสต์' },
+      el('h3', {}, 'ผลงานดีสุด'),
+      el('ul', { className: 'pList' }, ana.best.map(postRow)),
+      ana.worst.length ? el('h3', {}, 'ผลงานน้อยสุด') : null,
+      ana.worst.length ? el('ul', { className: 'pList' }, ana.worst.map(postRow)) : null) : null
+
+    const byGroup = ana.groups?.length ? el('section', { className: 'pBox', 'aria-label': 'แยกเพจและหมวด' },
+      el('h3', {}, 'เพจและหมวดไหนได้ผล'), el('ul', { className: 'pList' }, ana.groups.map(groupRow))) : null
+
+    return el('div', { className: 'pList' }, control, pending, active, byGroup, board)
   }
 
   function renderSettings() {
