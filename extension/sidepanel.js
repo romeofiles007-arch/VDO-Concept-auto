@@ -28,6 +28,14 @@ let updateApplied = null // { count } อัปเดตสำเร็จรอ
 // ── เก็บสถานะไว้ใน extension — ปิดแผงแล้วเปิดใหม่ยังอยู่ ──
 async function load() {
   Object.assign(S, (await chrome.storage.local.get('panel')).panel ?? {})
+  // ผู้ใช้ 4 ธ.ค. 2026: หัวข้อคลิปตั้งค่าเริ่มต้นเป็น "🎲 เลือกให้เลย" (เหมือน phi1baht ตั้งแต่ 23 พ.ย.)
+  // รุ่นก่อนเปลี่ยนเป็นพิมพ์เองเองตอนกดทำต่อ/เริ่มใหม่แล้วบันทึกค้าง → หัวข้อเก่าค้างในช่อง กด ▶ แล้วได้เรื่องเดิม
+  // ย้ายกลับเป็นเลือกให้เลยครั้งเดียว หลังจากนี้ผู้ใช้เปลี่ยนเองได้ตามปกติ
+  if (S.topicModeDefaultV !== 2) {
+    S.autoTopicMode = 'auto'
+    S.topicModeDefaultV = 2
+    await chrome.storage.local.set({ panel: S })
+  }
 }
 const save = () => chrome.storage.local.set({ panel: S })
 
@@ -1324,11 +1332,11 @@ async function runAuto(app, slug) {
 }
 
 $('startAuto').addEventListener('click', async () => {
-  const autoTopic = S.autoTopicMode === 'auto'
+  const autoTopic = (S.autoTopicMode ?? 'auto') === 'auto'
   const title = autoTopic ? '' : $('autoTitle').value.trim()
   if (!title && !autoTopic) {
-    setStatus('autoStatus', S.autoTopicMode === 'suggest' ? 'เลือกหัวข้อจากรายการที่ AI เสนอก่อน' : 'พิมพ์หัวข้อคลิปก่อน', 'error')
-    return S.autoTopicMode === 'suggest' ? $('suggestTopics').focus() : $('autoTitle').focus()
+    setStatus('autoStatus', (S.autoTopicMode ?? 'auto') === 'suggest' ? 'เลือกหัวข้อจากรายการที่ AI เสนอก่อน' : 'พิมพ์หัวข้อคลิปก่อน', 'error')
+    return (S.autoTopicMode ?? 'auto') === 'suggest' ? $('suggestTopics').focus() : $('autoTitle').focus()
   }
   S.minutes = readLength('autoMinutes', 30)
   try {
@@ -1439,7 +1447,7 @@ $('newAuto').addEventListener('click', async () => {
   renderTopicMode()
   setStatus('autoStatus', 'เริ่มวิดีโอใหม่ — เลือกหัวข้อและตั้งค่าด้านล่าง เสร็จแล้วกด ▶ ทำคลิปอัตโนมัติ', 'ok')
   $('autoTopicBlock').scrollIntoView({ behavior: 'smooth', block: 'start' })
-  if ((S.autoTopicMode ?? 'manual') === 'manual') $('autoTitle').focus({ preventScroll: true })
+  if ((S.autoTopicMode ?? 'auto') === 'manual') $('autoTitle').focus({ preventScroll: true })
 })
 
 // 🧹 ล้างทั้งหมด — สำหรับคนที่ติดอยู่ ไม่รู้จะแก้ยังไง: หยุดทุกงาน ล้างงานค้างทั้งในโปรแกรมในเครื่องและในแผง แล้วปิดแผง
@@ -1448,7 +1456,7 @@ $('newAuto').addEventListener('click', async () => {
 // · เพจ/ช่อง/Drive/key (อยู่ฝั่งโปรแกรมในเครื่อง /api/reset ไม่แตะ) — เดิม reload ทั้ง extension
 // ตัวช่วยในแท็บ ChatGPT/Flow หลุด ต้องรีเฟรชแท็บก่อนใช้ต่อ · ตอนนี้แค่ปิดแผง ไม่ reload
 // เก็บไว้: ค่าที่ตั้ง (ภาษา ความยาว แนวคลิป เสียง) — ล้างค่าพวกนี้ทำให้ได้คลิปไม่ตรงที่ตั้งใจ เหมือนเคสลายเส้น
-const PANEL_SETTINGS = ['language', 'titleLanguage', 'minutes', 'lengthUnit', 'genre', 'emotion', 'speed', 'autoTopicMode']
+const PANEL_SETTINGS = ['language', 'titleLanguage', 'minutes', 'lengthUnit', 'genre', 'emotion', 'speed', 'autoTopicMode', 'topicModeDefaultV']
 // ล้างเฉพาะงานค้างที่รู้จัก (ไม่ล้างแบบ "ทุกอย่างยกเว้น…" — ค่าการเชื่อมต่อที่เพิ่มทีหลังจะได้ไม่หายไปด้วย)
 const RESET_LOCAL = [SHOWN_DONE_KEY, 'notifiedAutopilot', 'status', 'statusAt']
 const RESET_SESSION = ['chatAskUntil'] // ล็อก "แผงกำลังถาม ChatGPT" — ค้างไว้ ChatGPT จะไม่รับงานจากโปรแกรม 20 นาที
@@ -1510,7 +1518,7 @@ async function startAutopilot({ title, autoTopic }) {
       S.scoredTopics = (S.scoredTopics ?? []).filter((t) => t.title !== title)
       await save()
       renderTopicMode()
-      const next = S.autoTopicMode === 'suggest'
+      const next = (S.autoTopicMode ?? 'auto') === 'suggest'
         ? (S.scoredTopics.length ? 'เลือกหัวข้ออื่นจากรายการ หรือกด 💡 เสนอหัวข้อใหม่' : 'กด 💡 เสนอหัวข้อใหม่')
         : 'พิมพ์หัวข้อใหม่ (หรือเลือก 🎲 เลือกให้เลย)'
       setStatus('autoStatus', `"${title}" ทำเสร็จไปแล้ว ดูได้ในคลังวิดีโอ — ล้างหัวข้อออกให้แล้ว ${next} แล้วกด ▶ อีกครั้ง`, 'error')
@@ -1547,7 +1555,6 @@ $('stopAuto').addEventListener('click', async () => {
   const r = autoResume
   $('autoTitle').value = r.title
   S.autoTitle = r.title
-  if (S.autoTopicMode === 'auto') S.autoTopicMode = 'manual' // เลือกหัวข้อไปแล้ว ไม่ต้องคิดใหม่
   await save()
   autoResume = null
   autoRunning = true
@@ -1574,7 +1581,6 @@ $('restartAuto').addEventListener('click', async () => {
   if (!app) return setStatus('autoStatus', 'เปิดโปรแกรมในเครื่องไม่ได้', 'error')
   $('autoTitle').value = target.title
   S.autoTitle = target.title
-  if (S.autoTopicMode === 'auto') S.autoTopicMode = 'manual'
   await save()
   autoResume = null
   autoRunning = true
@@ -1619,7 +1625,7 @@ $('autoLang').addEventListener('click', async (e) => {
 
 // ── เลือกหัวข้อ: พิมพ์เอง / ให้ AI เสนอพร้อมคะแนน / ให้ระบบเลือกคะแนนสูงสุดเอง ──
 function renderTopicMode() {
-  const mode = S.autoTopicMode ?? 'manual'
+  const mode = S.autoTopicMode ?? 'auto'
   for (const b of $('autoTopicMode').querySelectorAll('button')) {
     b.setAttribute('aria-pressed', String(b.dataset.value === mode))
     b.disabled = busy || localBusy()
@@ -1714,7 +1720,7 @@ $('suggestTopics').addEventListener('click', async () => {
   }
   render()
 })
-$('autoTitle').addEventListener('input', () => S.autoTopicMode === 'suggest' && renderTopicMode())
+$('autoTitle').addEventListener('input', () => (S.autoTopicMode ?? 'auto') === 'suggest' && renderTopicMode())
 
 /** เปิดแผงใหม่ระหว่างที่ autopilot ทำงานอยู่ → แสดงต่อ; จบไปแล้ว → แสดงผลล่าสุด */
 async function resumeAuto() {
