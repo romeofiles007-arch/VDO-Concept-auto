@@ -200,6 +200,51 @@ async function choose(root, label) {
   }
 }
 
+/**
+ * สัดส่วนภาพ — 4 ธ.ค. 2026 Flow เปลี่ยนจากปุ่ม radio (16:9 · 9:16 …) เป็นเมนู <flow-aspect-ratio-menu>
+ *   ปุ่มเปิดเมนู button.aspect-ratio-menu-trigger (aria-label "Aspect ratio: 9:16")
+ *   รายการ [role="menuitemradio"] เช่น "16:9 Widescreen", "9:16 Stories"
+ * เปลี่ยนทั้งแผงตั้งค่าของช่องพิมพ์และหน้าค่าเริ่มต้นของรูปภาพใน Agent settings
+ * ผลคือหาปุ่ม 16:9/9:16 ไม่เจอ ผลิตล้มทุกรอบด้วย "ตั้งโมเดลในช่องพิมพ์ของ Flow ไม่สำเร็จ" (เจอจริง 4 ธ.ค. 2026 ทุกโปรเจกต์)
+ * รองรับทั้งสองแบบ: มีปุ่ม radio → ใช้แบบเดิม · ไม่มี → เลือกจากเมนู (ตรวจกับหน้าจริงแล้ว 4 ธ.ค. 2026)
+ */
+const RATIO_RE = /(\d{1,2}:\d{1,2})/
+const ratioTrigger = (root) => $$('button.aspect-ratio-menu-trigger', root ?? document).find(visible)
+const ratioRadio = (root, ratio) => $$('button[role="radio"]', root ?? document).find((b) => text(b).split(' ').pop() === ratio)
+const ratioMenuItems = () => $$('[role="menuitemradio"]').filter(visible)
+
+function currentRatio(root) {
+  const radio = $$('button[role="radio"]', root ?? document)
+    .find((b) => b.getAttribute('aria-checked') === 'true' && /^\d+:\d+$/.test(text(b).split(' ').pop()))
+  if (radio) return text(radio).split(' ').pop()
+  const trigger = ratioTrigger(root)
+  if (!trigger) return ''
+  return (RATIO_RE.exec(trigger.getAttribute('aria-label') || text(trigger)) ?? [])[1] ?? ''
+}
+
+/** ตั้งสัดส่วนภาพ — getRoot ต้อง query แผงใหม่ทุกครั้ง (แผงวาดใหม่หลังกด) · คืน true เมื่อตั้งได้ตรง */
+async function setRatio(getRoot, ratio) {
+  if (currentRatio(getRoot()) === ratio) return true
+  const radio = ratioRadio(getRoot(), ratio)
+  if (radio) {
+    realClick(radio)
+    await sleep(600)
+    return currentRatio(getRoot()) === ratio
+  }
+  const trigger = ratioTrigger(getRoot())
+  if (!trigger) return false
+  realClick(trigger)
+  const item = await waitFor(() => ratioMenuItems().find((m) => (RATIO_RE.exec(text(m)) ?? [])[1] === ratio), {
+    timeout: 4000,
+    label: `เมนูสัดส่วน ${ratio}`,
+  }).catch(() => null)
+  if (item) realClick(item)
+  else escapeMenus(document, { documentToo: false, backdrop: false }) // ไม่มีสัดส่วนนี้ในเมนู → ปิดเมนู ไม่กดอะไร
+  await waitFor(() => !ratioMenuItems().length, { timeout: 1500, label: 'ปิดเมนูสัดส่วน' }).catch(() => null)
+  await sleep(500)
+  return currentRatio(getRoot()) === ratio
+}
+
 const menuItems = () => $$('[role="menuitem"]').filter(visible)
 
 /**
@@ -278,7 +323,8 @@ async function verifyFreeSettings(model, ratio = "16:9") {
       modelBtn,
       state: {
         image: on(L.image),
-        ratio: on(ratio),
+        ratio: currentRatio(p) === ratio,
+        ratioNow: currentRatio(p),
         x1: on('x1'),
         model: labelText(modelBtn).replace(/arrow_drop_down/, '').replace(/^\S+\s/, '').trim(),
         sameModel: sameModel(labelText(modelBtn), model),
@@ -298,13 +344,12 @@ async function verifyFreeSettings(model, ratio = "16:9") {
     }
     cur = readPane()
     if (cur && ready(cur.state)) break
-    for (const label of [L.image, ratio]) {
-      const btn = $$('button[role="radio"]', pane() ?? document).find((b) => lastWordIs(b, label))
-      if (btn && btn.getAttribute('aria-checked') !== 'true') {
-        realClick(btn)
-        await sleep(600) // Image/Video สลับแล้วแผงวาดตัวเลือกโมเดลใหม่
-      }
+    const imageBtn = $$('button[role="radio"]', pane() ?? document).find((b) => lastWordIs(b, L.image))
+    if (imageBtn && imageBtn.getAttribute('aria-checked') !== 'true') {
+      realClick(imageBtn)
+      await sleep(600) // Image/Video สลับแล้วแผงวาดตัวเลือกโมเดลใหม่
     }
+    if (pane()) await setRatio(pane, ratio)
     cur = readPane()
     if (cur?.modelBtn && !cur.state.sameModel) await pickModelFromMenu(cur.modelBtn, model)
     const x1 = $$('button[role="radio"]', pane() ?? document).find((b) => text(b).split(' ').pop() === 'x1')
@@ -316,7 +361,7 @@ async function verifyFreeSettings(model, ratio = "16:9") {
     if (cur && ready(cur.state)) break
     if (attempt === 4) {
       const st = cur?.state ?? {}
-      throw new Error(`ตั้งโมเดลในช่องพิมพ์ของ Flow ไม่สำเร็จ (ตอนนี้: ${st.image ? 'Image' : 'ไม่ใช่ Image'} · ${st.model || '?'} · ${st.x1 ? 'x1' : 'ไม่ใช่ x1'})`)
+      throw new Error(`ตั้งโมเดลในช่องพิมพ์ของ Flow ไม่สำเร็จ (ตอนนี้: ${st.image ? 'Image' : 'ไม่ใช่ Image'} · ${st.model || '?'} · ${st.ratioNow || '?'}${st.ratio ? '' : ` (ต้องการ ${ratio})`} · ${st.x1 ? 'x1' : 'ไม่ใช่ x1'})`)
     }
   }
   await sleep(500)
@@ -410,7 +455,7 @@ async function configureAgent(model, { dryRun, ratio = "16:9" }) {
     return {
       model: labelText(picked()),
       sameModel: sameModel(labelText(picked()), model),
-      ratio: checked(/:/),
+      ratio: currentRatio(sub),
       count: checked(/(^|\s)x\d$/),
     }
   }
@@ -426,7 +471,9 @@ async function configureAgent(model, { dryRun, ratio = "16:9" }) {
       realClick(want)
       await sleep(900)
     }
-    for (const label of [ratio, 'x1']) {
+    if (!ratioRadio(AGENT.sub(), ratio) && !ratioTrigger(AGENT.sub())) throw new Error(`ไม่พบตัวเลือก ${ratio} ในหน้าค่าเริ่มต้นของรูปภาพของ Agent`)
+    await setRatio(AGENT.sub, ratio)
+    for (const label of ['x1']) {
       const btn = AGENT.radios(AGENT.sub()).find((b) => text(b).split(' ').pop() === label)
       if (!btn) throw new Error(`ไม่พบตัวเลือก ${label} ในหน้าค่าเริ่มต้นของรูปภาพของ Agent`)
       if (btn.getAttribute('aria-checked') !== 'true') {
