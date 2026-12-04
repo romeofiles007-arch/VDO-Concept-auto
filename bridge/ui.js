@@ -863,7 +863,7 @@ export function createUi({ jobs, enqueue, lastPoll, token, port, json, readBody,
         if (slug && !restartFrom) {
           const prev = readJson(join(ROOT, 'projects', slug, 'autopilot.json'), null)
           if (prev?.status === 'done' && prev.video && existsSync(prev.video)) {
-            return json(res, 409, { error: `"${title}" ทำเสร็จไปแล้ว (ดูได้ในคลังวิดีโอ) — กด ✨ เริ่มวิดีโอใหม่ แล้วเลือกหัวข้ออื่น · ถ้าตั้งใจทำเรื่องนี้ซ้ำ เลือก "ไม่เอางานเดิม เริ่มใหม่ตั้งแต่…" แล้วกด ↺ เริ่มใหม่` }), true
+            return json(res, 409, { alreadyDone: true, error: `"${title}" ทำเสร็จไปแล้ว (ดูได้ในคลังวิดีโอ) — กด ✨ เริ่มวิดีโอใหม่ แล้วเลือกหัวข้ออื่น · ถ้าตั้งใจทำเรื่องนี้ซ้ำ เลือก "ไม่เอางานเดิม เริ่มใหม่ตั้งแต่…" แล้วกด ↺ เริ่มใหม่` }), true
           }
         }
         const started = runner.start('autopilot', slug, { title, autoTopic, genre, language, titleLanguage, minutes, restartFrom })

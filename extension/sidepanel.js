@@ -269,7 +269,8 @@ async function api(app, path, body) {
     body: body && JSON.stringify(body),
   })
   const data = await res.json().catch(() => ({}))
-  if (!res.ok) throw new Error(data.error ?? `โปรแกรมในเครื่องตอบ ${res.status}`)
+  // แนบคำตอบไว้กับ error — ให้ผู้เรียกแยกเคสได้ (เช่น alreadyDone = หัวข้อนี้ทำเสร็จแล้ว)
+  if (!res.ok) throw Object.assign(new Error(data.error ?? `โปรแกรมในเครื่องตอบ ${res.status}`), { data })
   return data
 }
 
@@ -1502,7 +1503,18 @@ async function startAutopilot({ title, autoTopic }) {
     await runAuto(app, slug)
   } catch (err) {
     autoRunning = false
-    setStatus('autoStatus', err.message, 'error')
+    // หัวข้อในช่องทำเสร็จไปแล้ว → ล้างช่องให้เลย ไม่งั้นกด ▶ กี่ครั้งก็ส่งเรื่องเดิม ไม่มีงานเริ่ม log ก็ว่าง (เจอจริง 4 ธ.ค. 2026)
+    if (err.data?.alreadyDone && title) {
+      $('autoTitle').value = ''
+      S.autoTitle = ''
+      S.scoredTopics = (S.scoredTopics ?? []).filter((t) => t.title !== title)
+      await save()
+      renderTopicMode()
+      const next = S.autoTopicMode === 'suggest'
+        ? (S.scoredTopics.length ? 'เลือกหัวข้ออื่นจากรายการ หรือกด 💡 เสนอหัวข้อใหม่' : 'กด 💡 เสนอหัวข้อใหม่')
+        : 'พิมพ์หัวข้อใหม่ (หรือเลือก 🎲 เลือกให้เลย)'
+      setStatus('autoStatus', `"${title}" ทำเสร็จไปแล้ว ดูได้ในคลังวิดีโอ — ล้างหัวข้อออกให้แล้ว ${next} แล้วกด ▶ อีกครั้ง`, 'error')
+    } else setStatus('autoStatus', err.message, 'error')
     render()
   }
 }
