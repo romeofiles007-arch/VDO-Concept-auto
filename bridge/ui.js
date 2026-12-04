@@ -858,6 +858,14 @@ export function createUi({ jobs, enqueue, lastPoll, token, port, json, readBody,
             : `กำลัง${runner.snapshot().label}อยู่ — รอให้เสร็จ หรือกด "หยุด" ก่อน` }), true
         }
         const slug = autoTopic ? null : slugify(title)
+        // หัวข้อนี้ทำเสร็จแล้ว (มีวิดีโอ) → บอกตรงๆ แทนที่จะ "ทำต่อ" แล้วจบทันทีว่าเสร็จ จนดูเหมือนเอางานเก่ามาส่ง
+        // (เจอจริง 4 ธ.ค. 2026) · อยากทำเรื่องเดิมใหม่ → เลือก "ไม่เอางานเดิม เริ่มใหม่ตั้งแต่…" ซึ่งส่ง restartFrom มา
+        if (slug && !restartFrom) {
+          const prev = readJson(join(ROOT, 'projects', slug, 'autopilot.json'), null)
+          if (prev?.status === 'done' && prev.video && existsSync(prev.video)) {
+            return json(res, 409, { error: `"${title}" ทำเสร็จไปแล้ว (ดูได้ในคลังวิดีโอ) — กด ✨ เริ่มวิดีโอใหม่ แล้วเลือกหัวข้ออื่น · ถ้าตั้งใจทำเรื่องนี้ซ้ำ เลือก "ไม่เอางานเดิม เริ่มใหม่ตั้งแต่…" แล้วกด ↺ เริ่มใหม่` }), true
+          }
+        }
         const started = runner.start('autopilot', slug, { title, autoTopic, genre, language, titleLanguage, minutes, restartFrom })
         // ขั้นเสียงพากย์อ่านภาษา/ความยาวเป้าหมายจาก config — ให้ตรงกับที่เลือกในแผงข้าง
         updateConfig((c) => {

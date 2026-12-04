@@ -1682,10 +1682,15 @@ $('suggestTopics').addEventListener('click', async () => {
     const text = await withBusy('suggestStatus', 'ChatGPT กำลังคิดหัวข้อและให้คะแนน', async () =>
       askChatGPT(scoredTopicsPrompt(await blueprint(), { titleLanguage: S.language, minutes: S.minutes, avoid, seen, genre: S.genre, insights: history.insights ?? '' })),
     )
-    const topics = parseScoredTopics(text)
+    const parsed = parseScoredTopics(text)
+    // ChatGPT ไม่ได้เลี่ยงตามรายการ avoid ทุกครั้ง → กรองเรื่องที่ทำแล้วออกเอง (เหมือนแผนกคิดหัวข้อใน autopilot)
+    // เจอจริง 4 ธ.ค. 2026: เสนอเรื่องที่ทำเสร็จไปตั้งแต่ 28 พ.ย. ถูกเลือกเป็นอันดับหนึ่ง กด ▶ แล้วจบทันทีว่า "เสร็จ"
+    const doneSlugs = new Set(avoid.map(slugify))
+    const topics = parsed.filter((t) => !doneSlugs.has(slugify(t.title)))
     // จำไว้ว่าเสนออะไรไปแล้ว — ครั้งหน้าให้ ChatGPT เลี่ยง
-    if (topics.length && app) api(app, '/api/topics/history', { titles: topics.map((t) => t.title) }).catch(() => {})
-    if (!topics.length) return setStatus('suggestStatus', 'อ่านตารางหัวข้อจากคำตอบไม่ออก — กดเสนอใหม่อีกครั้ง', 'error')
+    if (parsed.length && app) api(app, '/api/topics/history', { titles: parsed.map((t) => t.title) }).catch(() => {})
+    if (!parsed.length) return setStatus('suggestStatus', 'อ่านตารางหัวข้อจากคำตอบไม่ออก — กดเสนอใหม่อีกครั้ง', 'error')
+    if (!topics.length) return setStatus('suggestStatus', 'หัวข้อที่ AI เสนอมาเคยทำไปแล้วทั้งหมด — กดเสนอใหม่อีกครั้ง', 'error')
     S.scoredTopics = topics
     // เลือกเรื่องคะแนนสูงสุดไว้ก่อน เปลี่ยนได้ด้วยการกดเรื่องอื่น
     $('autoTitle').value = topics[0].title
