@@ -72,6 +72,27 @@ export const GENRES = [
 /** แนวพระพุทธศาสนา — ต้องเลือกเองเท่านั้น ไม่อยู่ในการสุ่มหลากหลายแนว (ไม่ให้คลิปธรรมะโผล่ปนกับคลิปผี/ตลกโดยไม่ได้ตั้งใจ) */
 export const isBuddhist = (genre) => String(genre ?? '').startsWith('พระพุทธศาสนา')
 
+/**
+ * หัวข้อนี้อยู่ในแนวที่เลือกไหม (ดูจากคอลัมน์ Genre ที่ ChatGPT ใส่มา) — 'mix'/ไม่ระบุแนว = ผ่านทุกข้อ
+ * ChatGPT สะกดชื่อแนวเพี้ยนได้ (เว้นวรรค, "&" เป็น "และ") จึงเทียบหลังตัดช่องว่าง/เครื่องหมายออก
+ * คำตอบรุ่นเก่าไม่มีคอลัมน์ Genre → ตัดสินไม่ได้ ให้ผ่าน
+ */
+export function topicInGenre(topic, genre) {
+  if (!genre || genre === 'mix') return true
+  const g = String(topic?.genre ?? '').trim()
+  if (!g) return true
+  if (genre === 'พระพุทธศาสนา' && /พุทธ/.test(g)) return true
+  // ชื่อที่นับว่าตรงแนว: ชื่อเต็ม + ชื่อกลุ่มหลัง ":" (ChatGPT มักใส่แค่ "พุทธประวัติ")
+  // แนวพระพุทธศาสนาแบบรวม = ทุกกลุ่มย่อย (prompt สั่งให้ใส่ชื่อกลุ่มของหัวข้อในคอลัมน์ Genre)
+  const names = (genre === 'พระพุทธศาสนา' ? GENRES.filter(isBuddhist) : [genre]).flatMap((x) => [x, x.split(':').slice(1).join(':')]).filter(Boolean)
+  const norm = (s) => String(s).replace(/และ/g, '').replace(/[\s&·:/(),.\-]/g, '')
+  const a = norm(g)
+  return a.length > 0 && names.some((x) => {
+    const b = norm(x)
+    return b.length > 0 && (a.includes(b) || b.includes(a))
+  })
+}
+
 /** แนวของแต่ละหัวข้อ: ระบุแนวเดียว → ทุกหัวข้อแนวนั้น · 'mix'/ว่าง → สุ่มคนละแนว */
 export function pickGenres(genre = 'mix', count = 5) {
   if (genre && genre !== 'mix') return Array(count).fill(genre)

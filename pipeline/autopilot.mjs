@@ -23,7 +23,7 @@ import { join, dirname } from 'node:path'
 import { loadConfig, projectDir, slugify, ROOT } from './lib/config.mjs'
 import { requireBridge, runJob } from './lib/bridge.mjs'
 import { scriptPrompt, scoredTopicsPrompt, parseScoredTopics } from './lib/prompts.mjs'
-import { lengthLabel } from '../extension/prompts.js'
+import { lengthLabel, topicInGenre } from '../extension/prompts.js'
 import { saveScript, loadScript } from './lib/stage2.mjs'
 import { shotlistFiles, readRounds, resetRounds, mergeRounds, saveRound, nextRoundPrompt } from './lib/shotlist.mjs'
 import { collectImages } from './lib/shotfile.mjs'
@@ -90,14 +90,17 @@ if (autoTopic) {
     const result = await promptChatGPT(scoredTopicsPrompt(config, { avoid: done, seen, insights }), 'คิดหัวข้อ + ให้คะแนน', { timeoutMs: 20 * 60_000 })
       .then((text) => ({ text }), (err) => ({ error: err }))
     const doneSlugs = new Set(done.map(slugify))
-    topics = parseScoredTopics(result?.text ?? '').filter((t) => !doneSlugs.has(slugify(t.title)))
+    const parsed = parseScoredTopics(result?.text ?? '').filter((t) => !doneSlugs.has(slugify(t.title)))
+    // เลือกแนวไว้ → ใช้เฉพาะหัวข้อในแนวนั้น ChatGPT ออกนอกแนวได้ (เลือกศาสนาแต่ได้อวกาศ — ลูกค้าแจ้ง 6 ธ.ค. 2026)
+    topics = parsed.filter((t) => topicInGenre(t, config.script.genre))
+    for (const t of parsed.filter((x) => !topics.includes(x))) console.log(`   ข้ามหัวข้อนอกแนว "${config.script.genre}": ${t.title} (${t.genre})`)
     if (!topics.length) {
-      console.warn(`   อ่านตารางหัวข้อไม่ได้${result?.error ? ` (${result.error.message})` : ''} — ลองใหม่ (${attempt}/3)`)
+      console.warn(`   ${parsed.length ? `ไม่มีหัวข้อในแนว "${config.script.genre}"` : 'อ่านตารางหัวข้อไม่ได้'}${result?.error ? ` (${result.error.message})` : ''} — ลองใหม่ (${attempt}/3)`)
       if (attempt < 3) await new Promise((r) => setTimeout(r, 20_000))
     }
   }
   if (!topics.length) {
-    console.error('\n❌ หยุดที่แผนกคิดหัวข้อ — ChatGPT ไม่ได้ส่งตารางหัวข้อที่อ่านได้')
+    console.error(`\n❌ หยุดที่แผนกคิดหัวข้อ — ChatGPT ไม่ได้ส่งตารางหัวข้อที่อ่านได้${config.script.genre && config.script.genre !== 'mix' ? `ในแนว "${config.script.genre}"` : ''}`)
     process.exit(2)
   }
   for (const t of topics) console.log(`   ${String(t.score).padStart(3)} คะแนน · ${t.title}${t.why ? ` — ${t.why}` : ''}`)

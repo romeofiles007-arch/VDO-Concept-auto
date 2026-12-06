@@ -32,7 +32,9 @@ export const DEFAULT_SETTINGS = {
   delayMin: 20,
   delayMax: 40,
   // ไม่มีสุ่มลายเส้นที่นี่แล้ว — ลายเส้นตามตั้งค่าคลิปเสมอ (เลือก 🎲 สุ่ม ที่นั่นได้) · เดิมติ๊กไว้ตั้งแต่แรกแล้วสุ่มทับค่าที่ลูกค้าเลือก (ลูกค้าแจ้ง 18 พ.ย. 2026)
-  random: { genre: true, narration: true, language: false },
+  // ไม่มีสุ่มหมวดที่นี่แล้ว — หมวดตาม "แนวคลิป" เสมอ (มี 🎲 สุ่มหลากหลายแนว ให้เลือกที่นั่น) · เดิมติ๊กไว้ตั้งแต่แรก
+  // แล้วทับแนวที่ลูกค้าเลือก จนเลือกศาสนาแต่ได้คลิปอวกาศ (ลูกค้าแจ้ง 6 ธ.ค. 2026) — เหมือนเคสลายเส้นข้างบน
+  random: { narration: true, language: false },
   languages: ['th'], // ภาษาที่สุ่มได้ (ใช้เมื่อ random.language)
   // off = เก็บในคลัง | now = เข้าคิวแล้วตั้งเวลาโพสต์ทันที · ไม่มีขั้น AI ตรวจแล้ว (ผู้ใช้ 16 พ.ย. 2026) — ค่าเก่า 'ai' นับเป็น 'now'
   autoPost: 'now',
@@ -53,6 +55,7 @@ function readJson(file, fallback) {
 export function cleanSettings(input = {}, base = DEFAULT_SETTINGS) {
   const s = { ...base, random: { ...base.random }, languages: [...base.languages] }
   delete s.random.art // ค่าที่บันทึกไว้จากรุ่นก่อน — ไม่ใช้แล้ว
+  delete s.random.genre // เหมือนกัน — ค่าที่บันทึกไว้ว่า true ต้องไม่ทับแนวที่เลือกอีก
   const int = (v, min, max) => Math.min(max, Math.max(min, Math.round(Number(v))))
   if (input.count !== undefined && Number.isFinite(Number(input.count))) s.count = int(input.count, 0, 100)
   if (['now', 'at', 'daily'].includes(input.start)) s.start = input.start
@@ -88,7 +91,7 @@ export function pickClip(s, config, rand = Math.random) {
   const pick = (list) => list[Math.floor(rand() * list.length)]
   const language = s.random.language ? pick(s.languages) : config.script.language ?? 'th'
   return {
-    genre: s.random.genre ? 'mix' : GENRES.includes(config.script.genre) ? config.script.genre : 'mix',
+    genre: GENRES.includes(config.script.genre) ? config.script.genre : 'mix',
     language,
     // ชื่อเรื่องภาษาเดียวกับเสียงพากย์เมื่อสุ่มภาษา (คลิปจีนชื่อจีน)
     titleLanguage: s.random.language ? language : config.script.titleLanguage ?? language,

@@ -1378,7 +1378,7 @@ async function confirmStart({ kind, title = '', autoTopic = false, schedule = nu
   const add = (name, value, note = '') => rows.push([name, value, note])
 
   if (kind === 'auto') add('หัวข้อ', autoTopic ? 'ให้ AI เลือกหัวข้อคะแนนสูงสุดเอง' : title, autoTopic ? `แนว: ${genre}` : '')
-  else add('หัวข้อ', rand.genre ? 'สุ่มหมวดและหัวข้อทุกคลิป' : 'ให้ AI เลือกหัวข้อเองทุกคลิป', rand.genre ? '' : `แนว: ${genre}`)
+  else add('หัวข้อ', 'ให้ AI เลือกหัวข้อเองทุกคลิป', `แนว: ${genre}`)
   add('ความยาว', `คลิปละ ${lengthLabel(S.minutes)}`)
   add('ภาษาพากย์', kind === 'prod' && rand.language ? `สุ่มจาก ${schedule.languages.map((l) => LANG_NAME[l] ?? l).join(' / ')}` : LANG_NAME[S.language] ?? S.language)
   add('เสียงพากย์', voiceLabel() ?? 'ยังไม่ได้เลือกเสียง')
@@ -1680,6 +1680,8 @@ for (const g of ['mix', ...GENRES]) {
 $('topicGenre').addEventListener('change', async () => {
   S.genre = $('topicGenre').value
   await save()
+  // ตั้งเวลาผลิตที่เดินอยู่อ่านแนวจาก config ของโปรแกรมในเครื่อง — ส่งไปทันที ไม่ต้องรอกดเริ่มผลิตใหม่
+  saveClipSettings({ genre: S.genre })
 })
 
 $('autoTopicMode').addEventListener('click', async (e) => {
@@ -3726,7 +3728,7 @@ const prodMode = () => document.querySelector('input[name="prodMode"]:checked')?
 
 function prodOptions() {
   return {
-    random: { genre: $('prodRandGenre').checked, narration: $('prodRandNarration').checked, language: $('prodRandLang').checked },
+    random: { narration: $('prodRandNarration').checked, language: $('prodRandLang').checked },
     languages: [...$('prodLangs').querySelectorAll('input:checked')].map((i) => i.value),
     autoPost: $('prodAutoPost').querySelector('[aria-pressed="true"]')?.dataset.value ?? 'now',
   }
@@ -3784,7 +3786,6 @@ function renderProd() {
     $('prodDailyCount').value = f.dailyCount
     $('prodLoopHours').value = f.loopHours
     $('prodLoopMins').value = f.loopMins
-    $('prodRandGenre').checked = s.random.genre
     $('prodRandNarration').checked = s.random.narration
     $('prodRandLang').checked = s.random.language
     for (const i of $('prodLangs').querySelectorAll('input')) i.checked = s.languages.includes(i.value)
@@ -3896,7 +3897,7 @@ $('prodAutoPost').addEventListener('click', (e) => {
   for (const x of $('prodAutoPost').querySelectorAll('button')) x.setAttribute('aria-pressed', String(x === b))
   prodSave()
 })
-for (const id of ['prodBatchLater', 'prodRandGenre', 'prodRandNarration', 'prodRandLang']) {
+for (const id of ['prodBatchLater', 'prodRandNarration', 'prodRandLang']) {
   $(id).addEventListener('change', prodSave)
 }
 // แตะตรงไหนของการ์ด หรือพิมพ์ตัวเลขในประโยคของการ์ดไหน = เลือกแบบนั้น
