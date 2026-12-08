@@ -490,11 +490,12 @@ function fillMissingImages() {
 async function imagesDepartment() {
   let cov = imageCoverage()
   let stalls = 0
+  let newProject = false
   for (let attempt = 1; cov.have < cov.total; attempt++) {
     progress('images', cov.have, cov.total)
-    dept('images', { status: 'working', attempts: attempt, detail: `Google Flow รอบ ${attempt}: มีภาพ ${cov.have}/${cov.total} — สร้างที่ขาด ${cov.total - cov.have} ช็อต` })
+    dept('images', { status: 'working', attempts: attempt, detail: `Google Flow รอบ ${attempt}: มีภาพ ${cov.have}/${cov.total} — สร้างที่ขาด ${cov.total - cov.have} ช็อต${newProject ? ' (เปิด project ใหม่ใน Flow)' : ''}` })
     const base = cov.have
-    const run = await step('5_images.mjs', [slug, '--missing'], {
+    const run = await step('5_images.mjs', [slug, '--missing', ...(newProject ? ['--new-project'] : [])], {
       onText: (t) => {
         // "ได้ภาพ 12/40 ใบ" · "บันทึกภาพ 8/40" — นับภาพของรอบนี้บวกภาพที่มีอยู่แล้ว
         const m = [...t.matchAll(/(?:ได้ภาพ|Flow สร้างภาพ|บันทึกภาพ)\s+(\d+)\/(\d+)/g)].pop()
@@ -504,6 +505,10 @@ async function imagesDepartment() {
     const before = cov.have
     cov = imageCoverage()
     if (!run.ok) console.warn(`   Flow รอบนี้มีปัญหา: ${lastLine(run.tail)}`)
+    // Agent ใน project เดิมค้าง (เช่น ถามกลับว่า "เลือกชุดช็อตไม่เกิน 24 ภาพ" แล้วไม่รับคำสั่งใหม่อีกเลย) — ส่งซ้ำที่เดิมก็ไม่รับ
+    // เจอจริง 8 ธ.ค. 2026: ไม่รับ 3 รอบติดใน project เดิม · เปิด project ใหม่แล้วได้ภาพทันที → รอบถัดไปเปิด project ใหม่ (ภาพที่ได้แล้วอยู่ในเครื่อง ไม่หาย)
+    newProject = !run.ok && cov.have === before && /Flow ไม่รับ prompt|Agent ไม่ได้สร้างภาพ/.test(run.tail)
+    if (newProject) console.warn('   project ใน Flow ไม่รับคำสั่ง — รอบหน้าเปิด project ใหม่')
     stalls = cov.have > before ? 0 : stalls + 1
     if (cov.have >= cov.total) break
     if (stalls >= 3 || attempt >= 12) {

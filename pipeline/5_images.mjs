@@ -81,65 +81,87 @@ const untag = (s) => {
   const p = untagShotPrompt(stripSafeArea(s.prompt).trim(), names)
   return { ...s, prompt: photoStyle ? p : recolorShotPrompt(p) }
 }
-const shotLines = timeline.map(untag).map((s) => `${s.filename} ${s.prompt}`)
-const brief = [
-  briefHead,
-  ...(shotLines.length ? ['=== SHOT LIST ===', ...shotLines] : []),
-  ...(cover ? coverBriefLines(untag(cover), aspect === '9:16') : []),
-].join('\n\n')
+// Flow Agent รับคำสั่งได้ครั้งละไม่เกิน 24 ภาพ — เกินนั้นมันไม่สร้าง แต่ตอบกลับมาว่า
+// "กรุณาเลือกชุดช็อตไม่เกิน 24 ภาพเพื่อเริ่มสร้างก่อน" (เจอจริง 8 ธ.ค. 2026 คลิป 33 ช็อต + ปก)
+// → แบ่งส่งเป็นชุดละไม่เกิน FLOW_BATCH ช็อตใน project เดียวกัน ชุดสุดท้ายมีภาพปก
+const FLOW_BATCH = 20
+const chunks = []
+for (let i = 0; i < timeline.length; i += FLOW_BATCH) chunks.push(timeline.slice(i, i + FLOW_BATCH))
+if (!chunks.length) chunks.push([])
+const briefOf = (chunk, withCover) => {
+  const lines = chunk.map(untag).map((s) => `${s.filename} ${s.prompt}`)
+  return [
+    briefHead,
+    ...(lines.length ? ['=== SHOT LIST ===', ...lines] : []),
+    ...(withCover ? coverBriefLines(untag(cover), aspect === '9:16') : []),
+  ].join('\n\n')
+}
 
 // project ใน Flow ของคลิปนี้ — ลองซ้ำ/ทำต่อจะกลับไป project เดิม (--new-project = เปิดใหม่)
 const projectFile = join(imagesDir, '_flow_project.json')
-const savedProject = !process.argv.includes('--new-project') && existsSync(projectFile) ? JSON.parse(readFileSync(projectFile, 'utf8')) : null
+let savedProject = !process.argv.includes('--new-project') && existsSync(projectFile) ? JSON.parse(readFileSync(projectFile, 'utf8')) : null
 if (savedProject?.url) console.log(`ใช้ project เดิมใน Flow: ${savedProject.url}`)
 
 await requireBridge()
-console.log(`ส่ง ${coverOnly ? 'ภาพปก' : `${shots.length} ช็อต`}ให้ Google Flow — เปิดดูเบราว์เซอร์ได้ ห้ามปิดแท็บระหว่างรอ`)
+console.log(`ส่ง ${coverOnly ? 'ภาพปก' : `${shots.length} ช็อต`}ให้ Google Flow${chunks.length > 1 ? ` แบ่งเป็น ${chunks.length} ชุด (ชุดละไม่เกิน ${FLOW_BATCH})` : ''} — เปิดดูเบราว์เซอร์ได้ ห้ามปิดแท็บระหว่างรอ`)
 if (!coverOnly) console.log('งาน batch ขนาดนี้ปกติใช้เวลา 10-40 นาที')
 
-const result = await runJob({
-  agent: 'flow',
-  kind: 'generate-images',
-  payload: {
-    prompt: flowPrompt(brief, undefined, slug),
-    styleNote: flowStyleNote(config, slug), // ย้ำลายเส้นทุกคำสั่งรอบถัดไป — กันภาพถ่ายสมจริงปนการ์ตูนกลางคลิป
-    shots: shots.map(untag).map((s) => ({ filename: s.filename, shot: s.shot, prompt: s.prompt })), // คำสั่งซ้ำ/ขอช็อตที่ขาดก็ไม่มี @TAG ในคำบรรยาย
-    model: 'Nano Banana 2 Lite', // ใช้ 0 credits — extension ตรวจตัวเลข credit ก่อนสั่ง agent ทุกครั้ง
-    aspect, // 16:9 แนวนอน | 9:16 แนวตั้ง
-    projectTitle: title, // ตั้งชื่อ project ใน Flow เป็นชื่อเรื่อง แทนชื่อวันที่ของ Flow
-    attachments: characterAttachments(), // รูปตัวละครของฉัน (ถ้ามี) — แนบเป็น ingredient กับ prompt แรก
-    outDir: imagesDir,
-    newProject: !savedProject?.url,
-    projectUrl: savedProject?.url ?? null,
-    agentMode: true,
-    askAgentToRename: process.argv.includes('--rename'),
-  },
-  timeoutMs: 100 * 60_000, // เผื่อรอ Flow คิวเต็มได้ถึง 40 นาที
-  onProgress: (p) => {
-    if (p.stage === 'project') {
-      if (p.projectUrl && p.projectUrl !== savedProject?.url) {
-        writeFileSync(projectFile, JSON.stringify({ url: p.projectUrl, at: Date.now() }, null, 2))
-        console.log(`project ใน Flow: ${p.projectUrl}`)
+const total = shots.length
+let savedFiles = 0
+let doneBefore = 0 // ภาพที่ได้จากชุดก่อนๆ — นับรวมให้ autopilot เห็นความคืบหน้าของทั้งคลิป
+for (let c = 0; c < chunks.length; c++) {
+  const last = c === chunks.length - 1
+  const batch = [...chunks[c], ...(last && cover ? [cover] : [])]
+  if (!batch.length) continue
+  if (chunks.length > 1) console.log(`\nชุดที่ ${c + 1}/${chunks.length}: ${batch.length} ช็อต`)
+  const result = await runJob({
+    agent: 'flow',
+    kind: 'generate-images',
+    payload: {
+      prompt: flowPrompt(briefOf(chunks[c], last && !!cover), undefined, slug),
+      styleNote: flowStyleNote(config, slug), // ย้ำลายเส้นทุกคำสั่งรอบถัดไป — กันภาพถ่ายสมจริงปนการ์ตูนกลางคลิป
+      shots: batch.map(untag).map((s) => ({ filename: s.filename, shot: s.shot, prompt: s.prompt })), // คำสั่งซ้ำ/ขอช็อตที่ขาดก็ไม่มี @TAG ในคำบรรยาย
+      model: 'Nano Banana 2 Lite', // ใช้ 0 credits — extension ตรวจตัวเลข credit ก่อนสั่ง agent ทุกครั้ง
+      aspect, // 16:9 แนวนอน | 9:16 แนวตั้ง
+      projectTitle: title, // ตั้งชื่อ project ใน Flow เป็นชื่อเรื่อง แทนชื่อวันที่ของ Flow
+      attachments: c === 0 ? characterAttachments() : [], // รูปตัวละครของฉัน (ถ้ามี) — แนบกับ prompt แรกของรอบนี้ ชุดถัดไปอยู่ใน project เดิมแล้ว
+      outDir: imagesDir,
+      newProject: !savedProject?.url,
+      projectUrl: savedProject?.url ?? null,
+      agentMode: true,
+      askAgentToRename: process.argv.includes('--rename'),
+    },
+    timeoutMs: 100 * 60_000, // เผื่อรอ Flow คิวเต็มได้ถึง 40 นาที
+    onProgress: (p) => {
+      if (p.stage === 'project') {
+        if (p.projectUrl && p.projectUrl !== savedProject?.url) {
+          savedProject = { url: p.projectUrl, at: Date.now() } // ชุดถัดไปกลับมา project นี้
+          writeFileSync(projectFile, JSON.stringify(savedProject, null, 2))
+          console.log(`project ใน Flow: ${p.projectUrl}`)
+        }
+        return
       }
-      return
-    }
-    if (p.stage === 'busy') {
-      const min = Math.max(0, Math.ceil((p.retryAt - Date.now()) / 60_000))
-      return process.stdout.write(`  Flow คิวเต็ม (high demand) — รออีก ~${min} นาทีแล้วสั่งใหม่ · ได้ ${p.done}/${p.total} ใบ   `)
-    }
-    if (p.stage === 'retry') {
-      const f = p.failed ?? {}
-      const why = [f.images && `ภาพ Failed ${f.images} ใบ`, f.agent && `Agent failed ${f.agent} ครั้ง`].filter(Boolean).join(' · ')
-      return console.log(`\n  ได้ ${p.done}/${p.total} ใบ${why ? ` (${why})` : ''} — สั่งช็อตที่ขาดซ้ำ`)
-    }
-    process.stdout.write(`\r  ${{ generate: 'Flow สร้างภาพ', rename: 'Agent ตั้งชื่อภาพ', save: 'บันทึกภาพ' }[p.stage] ?? 'ได้ภาพ'} ${p.done}/${p.total ?? shots.length} ใบ   `)
-  },
-})
-
-console.log(`\nเซฟแล้ว ${result.files.length} ไฟล์`)
-if (result.meta && result.meta.generated !== result.meta.expected) {
-  console.warn(`เตือน: Flow gen มา ${result.meta.generated} ใบ แต่สั่งไป ${result.meta.expected} ช็อต`)
+      const done = doneBefore + (p.done ?? 0)
+      if (p.stage === 'busy') {
+        const min = Math.max(0, Math.ceil((p.retryAt - Date.now()) / 60_000))
+        return process.stdout.write(`\r  Flow คิวเต็ม (high demand) — รออีก ~${min} นาทีแล้วสั่งใหม่ · ได้ ${done}/${total} ใบ   `)
+      }
+      if (p.stage === 'retry') {
+        const f = p.failed ?? {}
+        const why = [f.images && `ภาพ Failed ${f.images} ใบ`, f.agent && `Agent failed ${f.agent} ครั้ง`].filter(Boolean).join(' · ')
+        return console.log(`\n  ได้ ${done}/${total} ใบ${why ? ` (${why})` : ''} — สั่งช็อตที่ขาดซ้ำ`)
+      }
+      process.stdout.write(`\r  ${{ generate: 'Flow สร้างภาพ', rename: 'Agent ตั้งชื่อภาพ', save: 'บันทึกภาพ' }[p.stage] ?? 'ได้ภาพ'} ${done}/${total} ใบ   `)
+    },
+  })
+  savedFiles += result.files.length
+  if (result.meta && result.meta.generated !== result.meta.expected) {
+    console.warn(`\nเตือน: Flow gen มา ${result.meta.generated} ใบ แต่สั่งไป ${result.meta.expected} ช็อต`)
+  }
+  doneBefore += result.meta?.named ?? batch.length
 }
+
+console.log(`\nเซฟแล้ว ${savedFiles} ไฟล์`)
 
 // กฎ "ห้ามมีกรอบ" ในคำสั่งกันได้ไม่ครบ — ภาพที่ยังมีขอบกระดาษ/เส้นกรอบรอบภาพ ตัดออกตรงนี้ (ก่อนส่งไป Kie และตัดต่อ)
 if (config.images.trimFrame !== false) {
