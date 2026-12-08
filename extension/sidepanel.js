@@ -449,7 +449,7 @@ $('openProjects').addEventListener('click', async () => {
   }
 })
 
-async function openProject(app, slug) {
+async function openProject(app, slug, { scroll = true } = {}) {
   setStatus('projectsStatus', 'กำลังเปิด project…', 'busy')
   try {
     const data = await api(app, '/api/open', { slug })
@@ -479,7 +479,7 @@ async function openProject(app, slug) {
     }
     // เลื่อนไปขั้นที่ต้องทำต่อ
     const target = !data.script ? 'scriptSection' : !data.project?.audio ? 'voiceSection' : !data.project?.images ? 'imageSection' : 'renderSection'
-    $(target).scrollIntoView({ behavior: 'smooth', block: 'start' })
+    if (scroll) $(target).scrollIntoView({ behavior: 'smooth', block: 'start' })
   } catch (err) {
     setStatus('projectsStatus', err.message, 'error')
   }
@@ -919,6 +919,11 @@ async function showFinishedVideo(app, slug, { once = false } = {}) {
   return true
 }
 
+/** คลิปเสร็จ → แผงอยู่ตรงปุ่ม ▶ ทำคลิปอัตโนมัติ (เดิมค้างที่ขั้นตัดต่อล่างสุด สั่งคลิปถัดไป/จัดการต่อยาก) */
+function scrollToAutoButton() {
+  $('startAuto')?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+}
+
 function closeVideoModal() {
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {})
   $('videoModalPlayer').pause()
@@ -1317,7 +1322,11 @@ async function runAuto(app, slug) {
     const st = await watchAuto(app, slug)
     slug = st.slug ?? slug
     setStatus('autoStatus', 'ทำคลิปเสร็จแล้ว', 'ok')
-    await openProject(app, slug).catch(() => {})
+    // คลิปเสร็จ → ไม่เลื่อนไปขั้นตัดต่อล่างสุด (ทุกขั้นเสร็จแล้ว) — พากลับมาที่ปุ่ม ▶ ทำคลิปอัตโนมัติ
+    await openProject(app, slug, { scroll: false }).catch(() => {})
+    autoRunning = false
+    render()
+    scrollToAutoButton()
     if (!(await showFinishedVideo(app, slug).catch(() => false))) setStatus('autoStatus', `ทำคลิปเสร็จแล้ว: ${st.video ?? ''}`, 'ok')
   } catch (err) {
     setStatus('autoStatus', err.message.startsWith('หยุด') ? 'หยุดไว้แล้ว — กด ▶ ทำต่อ เมื่อพร้อม (แผนกที่เสร็จแล้วไม่ทำซ้ำ)' : `${err.message}`, err.message.startsWith('หยุด') ? '' : 'error')
@@ -1738,7 +1747,7 @@ async function resumeAuto() {
   setResume(a.status, a.last)
   // เสร็จตอนแผงปิดอยู่ (หรือตอนแผงไม่ได้ติดตาม) → เปิดแผงมาเห็นวิดีโอเลย ครั้งเดียวต่อคลิป
   if (a.status.status === 'done' && Date.now() - (a.status.updatedAt ?? 0) < 6 * 3600_000) {
-    showFinishedVideo(app, a.slug, { once: true }).catch(() => {})
+    showFinishedVideo(app, a.slug, { once: true }).then((shown) => shown && scrollToAutoButton()).catch(() => {})
   }
   if (a.status.title === S.autoTitle || autoResume) {
     showAuto(a.status, null, a.progress, a.log, a.cost)
@@ -2671,7 +2680,7 @@ async function refreshAgents() {
       const nowRunning = data.autopilot?.status === 'running'
       if (sawAutoRunning && !nowRunning && !autoRunning && agentApp) {
         const a = await api(agentApp, '/api/autopilot').catch(() => null)
-        if (a?.status?.status === 'done') showFinishedVideo(agentApp, a.slug, { once: true }).catch(() => {})
+        if (a?.status?.status === 'done') showFinishedVideo(agentApp, a.slug, { once: true }).then((shown) => shown && scrollToAutoButton()).catch(() => {})
         else if (a?.status) setResume(a.status, a.last)
       }
       sawAutoRunning = nowRunning
