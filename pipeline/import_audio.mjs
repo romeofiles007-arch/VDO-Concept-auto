@@ -9,7 +9,7 @@
  * 3. เขียน 02_audio/asr_timeline.json — ขั้นที่ 3 จะใช้เวลาจริงจากไฟล์นี้แทนการวัดความยาวไฟล์ TTS
  * 4. ยังไม่มีบทของ project นี้ → สร้างบทจากข้อความที่ถอดได้
  */
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, readFileSync, writeFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -17,6 +17,7 @@ import { loadConfig, projectDir, ROOT, ttsPython } from './lib/config.mjs'
 import { run, probeDuration } from './lib/ffmpeg.mjs'
 import { hhmmss } from './lib/timecode.mjs'
 import { writeAsrTimeline } from './lib/asr.mjs'
+import { edgePython } from './lib/cloud_tts.mjs'
 
 const [slug, source, ...rest] = process.argv.slice(2)
 if (!slug || !source) {
@@ -38,14 +39,37 @@ await run('ffmpeg', ['-y', '-v', 'error', '-i', source, '-ar', String(config.tts
 const duration = await probeDuration(voiceover)
 console.log(`ความยาว ${hhmmss(duration)}`)
 
-const python = ttsPython(config)
-if (!existsSync(python)) {
-  console.error(`ยังไม่ได้ติดตั้งระบบเสียง (${python}) — ต้องใช้ faster-whisper ถอดเสียง\nรัน: powershell -ExecutionPolicy Bypass -File scripts\\setup-tts.ps1`)
-  process.exit(1)
-}
 const env = { ...process.env, KMP_DUPLICATE_LIB_OK: 'TRUE', PYTHONUNBUFFERED: '1', PYTHONIOENCODING: 'utf-8' }
 delete env.PYTHONHOME
 delete env.PYTHONPATH
+
+// ถอดเสียงต้องใช้ faster-whisper — เครื่องลูกค้ามีแค่ Python + edge-tts ใน runtime/python (ไม่มีระบบเสียงเต็ม tts/.venv)
+// เจอจริง ธ.ค. 2026: ลูกค้านำเข้าเสียง 1.5 นาทีไม่ได้ เพราะ error บอกให้รัน setup-tts.ps1 ซึ่งลูกค้าทำเองไม่ได้
+// → ลง faster-whisper ลง Python ตัวเดียวกับเสียง Edge ให้เองครั้งแรก (~150 MB ไม่ต้องใช้การ์ดจอ)
+const hasWhisper = (py) => existsSync(py) && spawnSync(py, ['-c', 'import faster_whisper'], { env, windowsHide: true, timeout: 120_000 }).status === 0
+let python = [ttsPython(config), edgePython()].find(hasWhisper)
+if (!python) {
+  python = edgePython()
+  if (!existsSync(python)) {
+    console.error('ไม่พบ Python ของโปรแกรม — ดับเบิลคลิก "ติดตั้งครั้งแรก" อีกครั้งโดยต่ออินเทอร์เน็ต แล้วนำเข้าเสียงใหม่')
+    process.exit(1)
+  }
+  console.log('ครั้งแรก: กำลังติดตั้งตัวถอดเสียง Whisper (~150 MB อาจใช้ 2–10 นาที)…')
+  const pip = await new Promise((resolve) => {
+    const args = ['-m', 'pip', 'install', '-q', '--disable-pip-version-check', '--no-warn-script-location', 'faster-whisper==1.2.1']
+    const proc = spawn(python, args, { cwd: ROOT, env, windowsHide: true })
+    let stderr = ''
+    proc.stderr.on('data', (d) => (stderr = (stderr + d).slice(-2000)))
+    proc.on('error', (err) => resolve({ code: 1, stderr: err.message }))
+    proc.on('close', (code) => resolve({ code, stderr }))
+  })
+  if (pip.code !== 0 || !hasWhisper(python)) {
+    const why = pip.stderr.trim().split(/\r?\n/).filter(Boolean).pop() ?? ''
+    console.error(`ติดตั้งตัวถอดเสียง Whisper ไม่สำเร็จ${why ? ` (${why})` : ''} — ตรวจอินเทอร์เน็ต ปิด VPN/โปรแกรมกันไวรัสที่บล็อกการดาวน์โหลด แล้วนำเข้าเสียงอีกครั้ง`)
+    process.exit(1)
+  }
+  console.log('ติดตั้งตัวถอดเสียงเสร็จแล้ว')
+}
 
 const transcript = join(audioDir, 'transcript.json')
 const code = await new Promise((resolve) => {
