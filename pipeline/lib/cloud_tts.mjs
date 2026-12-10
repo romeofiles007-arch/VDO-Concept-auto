@@ -143,6 +143,14 @@ export function edgeNoAudioMessage(voice, detail = '') {
   return `Microsoft ไม่ส่งเสียงของ ${name(voice)} กลับมา${sentence ? ` (${sentence})` : ''} — เสียงนี้ใช้ไม่ได้ชั่วคราวที่ฝั่ง Microsoft ไม่ใช่ที่เครื่องคุณ · ${swap} · เปลี่ยนเสียงในกล่องเสียงพากย์แล้วกดทำต่อ`
 }
 
+/** error ของ edge-tts ที่มาจากเน็ตฝั่งเครื่องลูกค้า (aiohttp/WinError) ไม่ใช่ Microsoft ปฏิเสธ */
+export const EDGE_NETWORK_ERROR = /Cannot connect to host|network name is no longer available|ClientConnector|Server disconnected|Connection (reset|aborted|closed)|ConnectionResetError|TimeoutError|timed out|getaddrinfo|Temporary failure in name resolution|WinError (64|10053|10054|10060|11001)/i
+
+export function edgeNetworkMessage(detail = '') {
+  const sentence = /ประโยค \d+/.exec(detail)?.[0]
+  return `ต่อเซิร์ฟเวอร์เสียงของ Microsoft ไม่ได้${sentence ? ` (${sentence})` : ''} — อินเทอร์เน็ตของเครื่องนี้หลุดหรือถูกบล็อกระหว่างพากย์ ระบบรอแล้วลองต่อให้อีก 2 รอบก็ยังไม่ได้ · ตรวจว่าเน็ตใช้ได้ (Wi-Fi/สาย LAN), ปิด VPN หรือโปรแกรมกันไวรัสที่สแกนเว็บชั่วคราว แล้วกด "เริ่มสร้างเสียง" อีกครั้ง`
+}
+
 export const defaultEdgeVoice = (language) => ({ th: 'th-TH-NiwatNeural', zh: 'zh-CN-YunyangNeural' })[language] ?? 'en-US-AndrewMultilingualNeural'
 
 export const GEMINI_MODELS = ['gemini-3.1-flash-tts-preview', 'gemini-2.5-flash-preview-tts', 'gemini-2.5-pro-preview-tts']
@@ -359,8 +367,20 @@ export async function synthCloud(engine, segments, { voice, model, emotion, spee
     const jobs = segments.map((s) => ({ index: s.index, text: s.text, out: s.out.replace(/\.wav$/i, '.mp3') }))
     mkdirSync(dirname(segments[0].out), { recursive: true })
     const jobFile = join(dirname(segments[0].out), '.edge_job.json')
-    writeFileSync(jobFile, JSON.stringify({ voice, rate: edgeRate(speed), segments: jobs }, null, 2))
+    // mp3 ที่ค้างจากรอบก่อนอาจเป็นบทเก่า → ล้างทิ้ง รอบแรกพากย์ใหม่ทุกประโยค
+    for (const s of jobs) for (const f of [s.out, `${s.out}.part`]) if (existsSync(f)) unlinkSync(f)
+    const writeJob = (extra) => writeFileSync(jobFile, JSON.stringify({ voice, rate: edgeRate(speed), ...extra, segments: jobs }, null, 2))
+    writeJob({})
     let error = await edgeRun(jobFile, onEvent)
+    // เน็ตลูกค้าหลุดกลางทาง (เจอจริง ธ.ค. 2026: "Cannot connect to host speech.platform.bing.com … network name is no
+    // longer available" ที่ประโยค 7/19) → พักแล้วทำต่อจากประโยคที่ค้าง ทีละประโยค ไม่ต้องเริ่มใหม่ทั้งบท
+    for (let pass = 1; error && EDGE_NETWORK_ERROR.test(error) && pass <= 2; pass++) {
+      onEvent({ event: 'loading', engine: `edge (เน็ตสะดุด — ทำต่อจากประโยคที่ค้าง รอบ ${pass}/2)` })
+      await sleep(15_000)
+      writeJob({ resume: true, concurrency: 1 })
+      error = await edgeRun(jobFile, onEvent)
+    }
+    if (error && EDGE_NETWORK_ERROR.test(error)) throw new Error(edgeNetworkMessage(error))
     // 403 ทุกคำขอ = Microsoft เลิกรับ edge-tts รุ่นเก่า (เจอจริง ต.ค. 2026: 7.2.8 โดนปฏิเสธ 7.3.1 ผ่าน) → อัปเดตเองแล้วลองอีกรอบ
     if (error && /\b403\b/.test(error)) {
       onEvent({ event: 'loading', engine: 'edge-tts รุ่นใหม่ (Microsoft ปฏิเสธรุ่นเดิม 403)' })
