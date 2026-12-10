@@ -7,11 +7,12 @@
  *
  * projects/_tts_queue/
  *   worker.json               เครื่องพากย์มาเช็กคิวล่าสุดเมื่อไร (ทุก ~20 วิ ตอนเปิดเครื่อง)
- *   <id>/job.json             ข้อความทุกประโยค + ค่าเสียง + ข้อความของคลิปอ้างอิง
+ *   <id>/job.json             ข้อความทุกประโยค + ค่าเสียง + ข้อความของคลิปอ้างอิง + คำอ่านของคำยาก (readings)
  *   <id>/ref.wav              คลิปอ้างอิงของเสียง (เครื่องพากย์ไม่ต้องมีเสียงนี้ในเครื่อง)
  *   <id>/client.json          เครื่องผลิตยังรออยู่ไหม (หยุดคลิปแล้ว = ไม่ต้องพากย์ ลบทิ้ง)
  *   <id>/claim.json           เครื่องพากย์รับงานแล้ว · progress.json ทำไปกี่ประโยค
  *   <id>/out/0000.wav …       เสียงที่ได้ · done.json เขียนหลังไฟล์ครบ (อ่านได้เมื่อเห็น done.json เท่านั้น)
+ *                             done.json.report = ประโยคที่พากย์ใหม่แล้วยังฟังไม่ตรงบท
  *   <id>/error.json           พากย์ไม่สำเร็จ
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync, rmSync, renameSync, copyFileSync, statSync } from 'node:fs'
@@ -48,14 +49,14 @@ const jobDir = (id, root = QUEUE_DIR) => {
 }
 
 /** เครื่องผลิต: ฝากงานพากย์ → รหัสงาน */
-export function enqueueJob({ refWav, refText, settings = {}, segments, label = '' }, root = QUEUE_DIR) {
+export function enqueueJob({ refWav, refText, settings = {}, segments, label = '', readings = {} }, root = QUEUE_DIR) {
   const id = `${new Date().toISOString().replace(/\D/g, '').slice(0, 14)}-${randomBytes(3).toString('hex')}`
   const dir = jobDir(id, root)
   mkdirSync(dir, { recursive: true })
   copyFileSync(refWav, join(dir, 'ref.wav'))
   writeJson(join(dir, 'client.json'), { seen: now() })
   // job.json เขียนท้ายสุด — worker เห็นงานเมื่อไฟล์ประกอบครบแล้วเท่านั้น
-  writeJson(join(dir, 'job.json'), { id, label, createdAt: now(), refText, settings, segments: segments.map((s) => ({ index: s.index, text: s.text })) })
+  writeJson(join(dir, 'job.json'), { id, label, createdAt: now(), refText, settings, readings, segments: segments.map((s) => ({ index: s.index, text: s.text })) })
   return id
 }
 

@@ -13,6 +13,7 @@ import { ROOT } from './config.mjs'
 import { run, trimSilence } from './ffmpeg.mjs'
 import { voiceDir, readVoice, writeVoice, VOICES_DIR, AUDIO_EXT } from './voices.mjs'
 import { ttsPython } from './config.mjs'
+import { respell } from './readings.mjs'
 
 // VOXCPM_PYTHON = ใช้ VoxCPM2 ที่ติดตั้งไว้ในโปรเจกต์อื่นของเครื่องเดียวกัน (ไม่ต้องลง torch ซ้ำอีก ~3 GB) — เครื่องพากย์ใช้ผ่าน --python
 export const VOXCPM_PYTHON = process.env.VOXCPM_PYTHON || join(ROOT, 'tts', '.venv-voxcpm', 'Scripts', 'python.exe')
@@ -113,34 +114,62 @@ export async function voxcpmJobSettings(options) {
 }
 
 /**
- * options.ref = { wav, text } → ใช้คลิปอ้างอิงนี้ตรงๆ ไม่อ่าน tts/voices (เครื่องพากย์ที่รับงานจากเครื่องอื่น)
+ * Python ที่มี faster-whisper ไว้ตรวจเสียงเกินท้าย — VOXCPM_ASR_PYTHON (เครื่องพากย์ใส่ผ่าน --asr-python) หรือ tts/.venv ของโปรแกรม
+ * ไม่มี = ข้ามการตรวจ (ยังได้เสียง แค่บางประโยคอาจมีคำเกินท้าย)
  */
-export async function synthVoxcpm(segments, options, onEvent = () => {}) {
-  const { voice, emotion = 'calm', speed = 1, cfg = 2.0, steps = 10, eq = 'clear', maxPause = 0.35 } = options.ref ? options : voxcpmSettings(options.voice, options)
-  if (!voxcpmInstalled()) throw new Error('ยังไม่ได้ติดตั้ง VoxCPM2 — รัน scripts/setup-voxcpm.ps1')
-  const ref = options.ref ?? (await voxcpmReference(voice, emotion))
-  mkdirSync(dirname(segments[0].out), { recursive: true })
-  // "..." ในบท = ช่วงหยุด แต่ VoxCPM2 อ่านเป็นเสียงแปลก (ทดสอบแล้ว: "ห้อง... แล้ว" → "ห่องถือก", "ชัด... แต่" → "ชัด เนี่ย")
-  // → แยกท่อนตรง "..." อ่านทีละท่อน แล้วต่อกันด้วยความเงียบจริง
-  const PAUSE_SEC = 0.28
-  const pieces = []
-  for (const s of segments) {
-    const parts = String(s.text).split(/\s*(?:\.{2,}|…)\s*/).map((p) => p.trim()).filter(Boolean)
-    s.pieces = parts.length > 1 ? parts.map((text, k) => ({ text, out: s.out.replace(/\.wav$/i, `.p${k}.wav`) })) : [{ text: parts[0] ?? s.text, out: s.out }]
-    for (const p of s.pieces) pieces.push({ index: pieces.length, text: p.text, out: p.out })
+function asrPython() {
+  if (process.env.VOXCPM_ASR_PYTHON) return process.env.VOXCPM_ASR_PYTHON
+  try {
+    return ttsPython()
+  } catch {
+    return null
   }
-  const jobFile = join(dirname(segments[0].out), '.voxcpm_job.json')
-  writeFileSync(jobFile, JSON.stringify({ model: 'openbmb/VoxCPM2', ref_wav: ref.wav, ref_text: ref.text, cfg_value: cfg, inference_timesteps: steps, max_pause: maxPause, segments: pieces }, null, 2))
-  // progress ต่อประโยคของบท ไม่ใช่ต่อท่อนย่อย
-  const pieceToSeg = pieces.map((p) => segments.findIndex((s) => s.pieces.some((x) => x.out === p.out)))
-  const userOnEvent = onEvent
-  onEvent = (msg) => {
-    if (msg.event === 'done') return userOnEvent({ ...msg, total: segments.length })
-    if (msg.event !== 'segment') return userOnEvent(msg)
-    const seg = pieceToSeg[msg.index]
-    const last = segments[seg].pieces.at(-1).out === pieces[msg.index].out
-    if (last) userOnEvent({ ...msg, index: seg, total: segments.length })
+}
+
+/**
+ * พูดจบแล้วมีคำเกินท้าย — "…เสียที (เงียบ) เสียที", "…บ้านเกิด (เงียบ) เจน" (คลิปจริง 27 พ.ย. 2026: 2 ใน 18 ประโยค)
+ * tts/voxcpm/fix_tails.py ถอดเสียงทั้งประโยคกับแบบตัดก้อนท้าย แล้วตัดเมื่อแบบตัดตรงบทมากกว่า · ตรวจไม่ได้ ไม่ทำให้พากย์ล้ม
+ */
+async function fixTails(jobFile, onEvent) {
+  const scores = new Map()
+  const python = asrPython()
+  if (!python || !existsSync(python)) {
+    onEvent({ event: 'fix-skipped', message: 'ไม่มี Whisper ตรวจคำเกินท้าย (ตั้ง VOXCPM_ASR_PYTHON)' })
+    return scores
   }
+  const env = { ...process.env, PYTHONIOENCODING: 'utf-8', KMP_DUPLICATE_LIB_OK: 'TRUE' }
+  delete env.PYTHONHOME
+  delete env.PYTHONPATH
+  let tail = ''
+  const code = await new Promise((resolve) => {
+    const proc = spawn(python, [join(ROOT, 'tts', 'voxcpm', 'fix_tails.py'), jobFile], { cwd: ROOT, env, windowsHide: true })
+    createInterface({ input: proc.stdout }).on('line', (line) => {
+      try {
+        const msg = JSON.parse(line)
+        if (msg.event === 'trimmed') onEvent({ ...msg, event: 'fixed' })
+        if (msg.event === 'score') scores.set(msg.index, { err: msg.err, len: msg.len, heard: msg.heard })
+      } catch {}
+    })
+    proc.stderr.on('data', (d) => (tail = (tail + d).slice(-1500)))
+    proc.on('close', resolve)
+    proc.on('error', () => resolve(1))
+  })
+  if (code !== 0) onEvent({ event: 'fix-skipped', message: `ตรวจคำเกินท้ายไม่สำเร็จ: ${tail.trim().split(/\r?\n/).pop() ?? code}` })
+  return scores
+}
+
+/**
+ * ท่อนที่ Whisper ฟังแล้วไม่ตรงบท = อ่านเพี้ยน/มีคำมั่วกลางประโยค → พากย์ใหม่ (โมเดลออกเสียงไม่เหมือนเดิมทุกรอบ)
+ * วัดจากคลิปจริง 10 ธ.ค. 2026 (47 ประโยค 3 โปรแกรม): ท่อนเพี้ยนจริงไม่ตรงบท 15–65% · ท่อนปกติไม่เกิน 12%
+ * (ส่วนใหญ่เป็นคำพ้องเสียงที่ Whisper เขียนต่างจากบท เช่น ศาล/สาร) — ต้องผิดอย่างน้อย 3 ตัวด้วย ท่อนสั้นจะได้ไม่ไวเกิน
+ */
+export const RETAKE_MIN_ERR = 3
+export const RETAKE_RATIO = 0.15
+export const RETAKES = 2
+export const isMisread = (sc) => !!sc && sc.len > 0 && sc.err >= RETAKE_MIN_ERR && sc.err / sc.len >= RETAKE_RATIO
+
+/** รัน synth_voxcpm.py หนึ่งรอบ → โยน error ถ้าพัง */
+async function runSynth(jobFile, onEvent) {
   const env = { ...process.env, PYTHONUNBUFFERED: '1', PYTHONIOENCODING: 'utf-8', KMP_DUPLICATE_LIB_OK: 'TRUE' }
   delete env.PYTHONHOME
   delete env.PYTHONPATH
@@ -163,6 +192,77 @@ export async function synthVoxcpm(segments, options, onEvent = () => {}) {
     })
   })
   if (code !== 0) throw new Error(error ?? (stderrTail.trim().split(/\r?\n/).slice(-3).join(' ') || `VoxCPM2 จบด้วย exit ${code}`))
+}
+
+/**
+ * options.ref = { wav, text } → ใช้คลิปอ้างอิงนี้ตรงๆ ไม่อ่าน tts/voices (เครื่องพากย์ที่รับงานจากเครื่องอื่น)
+ * options.readings = { คำ: คำอ่าน } → ส่งคำอ่านให้โมเดลพูดแทนตัวสะกดในบท (pipeline/lib/readings.mjs)
+ * คืน { report: [{ index, text, spoken, heard, err, len }] } = ท่อนที่พากย์ใหม่แล้วยังฟังไม่ตรงบท
+ */
+export async function synthVoxcpm(segments, options, onEvent = () => {}) {
+  const { voice, emotion = 'calm', speed = 1, cfg = 2.0, steps = 10, eq = 'clear', maxPause = 0.35 } = options.ref ? options : voxcpmSettings(options.voice, options)
+  if (!voxcpmInstalled()) throw new Error('ยังไม่ได้ติดตั้ง VoxCPM2 — รัน scripts/setup-voxcpm.ps1')
+  const ref = options.ref ?? (await voxcpmReference(voice, emotion))
+  mkdirSync(dirname(segments[0].out), { recursive: true })
+  // "..." ในบท = ช่วงหยุด แต่ VoxCPM2 อ่านเป็นเสียงแปลก (ทดสอบแล้ว: "ห้อง... แล้ว" → "ห่องถือก", "ชัด... แต่" → "ชัด เนี่ย")
+  // → แยกท่อนตรง "..." อ่านทีละท่อน แล้วต่อกันด้วยความเงียบจริง
+  const PAUSE_SEC = 0.28
+  const pieces = []
+  for (const s of segments) {
+    const parts = String(s.text).split(/\s*(?:\.{2,}|…)\s*/).map((p) => p.trim()).filter(Boolean)
+    s.pieces = parts.length > 1 ? parts.map((text, k) => ({ text, out: s.out.replace(/\.wav$/i, `.p${k}.wav`) })) : [{ text: parts[0] ?? s.text, out: s.out }]
+    for (const p of s.pieces) {
+      const { text: spoken, masked } = respell(p.text, options.readings)
+      pieces.push({ index: pieces.length, text: spoken, ...(spoken !== p.text ? { orig: p.text, masked } : {}), out: p.out })
+    }
+  }
+  const jobFile = join(dirname(segments[0].out), '.voxcpm_job.json')
+  writeFileSync(jobFile, JSON.stringify({ model: 'openbmb/VoxCPM2', ref_wav: ref.wav, ref_text: ref.text, cfg_value: cfg, inference_timesteps: steps, max_pause: maxPause, segments: pieces }, null, 2))
+  // progress ต่อประโยคของบท ไม่ใช่ต่อท่อนย่อย
+  const pieceToSeg = pieces.map((p) => segments.findIndex((s) => s.pieces.some((x) => x.out === p.out)))
+  const userOnEvent = onEvent
+  onEvent = (msg) => {
+    if (msg.event === 'done') return userOnEvent({ ...msg, total: segments.length })
+    if (msg.event !== 'segment') return userOnEvent(msg)
+    const seg = pieceToSeg[msg.index]
+    const last = segments[seg].pieces.at(-1).out === pieces[msg.index].out
+    if (last) userOnEvent({ ...msg, index: seg, total: segments.length })
+  }
+  await runSynth(jobFile, onEvent)
+  // พูดจบแล้วมีคำเกินท้าย (พูดคำสุดท้ายซ้ำ / คำมั่ว) → ตรวจด้วย Whisper แล้วตัดออก — ทำทีละท่อนก่อนต่อกัน
+  const toSeg = (msg) => userOnEvent({ ...msg, index: pieceToSeg[msg.index] ?? msg.index })
+  const scores = await fixTails(jobFile, toSeg)
+  // ท่อนที่ยังไม่ตรงบท → พากย์ใหม่ เก็บรอบที่ตรงบทที่สุด (เสียงพากย์พังรอบใหม่ = ใช้ของเดิมต่อ ไม่ทำให้งานล้ม)
+  for (let round = 1; round <= RETAKES; round++) {
+    const bad = pieces.filter((p) => isMisread(scores.get(p.index)))
+    if (!bad.length) break
+    userOnEvent({ event: 'retake', round, pieces: bad.map((p) => ({ index: pieceToSeg[p.index], text: p.orig ?? p.text, heard: scores.get(p.index).heard })) })
+    const retake = bad.map((p) => ({ ...p, out: p.out.replace(/\.wav$/i, `.r${round}.wav`) }))
+    const retakeFile = jobFile.replace(/\.json$/i, `.r${round}.json`)
+    writeFileSync(retakeFile, JSON.stringify({ ...JSON.parse(readFileSync(jobFile, 'utf8')), segments: retake }, null, 2))
+    try {
+      await runSynth(retakeFile, () => {})
+      const again = await fixTails(retakeFile, () => {})
+      for (const p of retake) {
+        const sc = again.get(p.index)
+        const before = scores.get(p.index)
+        if (existsSync(p.out) && sc && sc.err < before.err) {
+          renameSync(p.out, pieces[p.index].out)
+          scores.set(p.index, sc)
+          userOnEvent({ event: 'retaken', index: pieceToSeg[p.index], round, before: before.heard, after: sc.heard })
+        } else if (existsSync(p.out)) unlinkSync(p.out)
+      }
+    } catch (err) {
+      userOnEvent({ event: 'retake-failed', round, message: err.message })
+      for (const p of retake) if (existsSync(p.out)) unlinkSync(p.out)
+      break
+    } finally {
+      if (existsSync(retakeFile)) unlinkSync(retakeFile)
+    }
+  }
+  const report = pieces
+    .filter((p) => isMisread(scores.get(p.index)))
+    .map((p) => ({ index: pieceToSeg[p.index], text: p.orig ?? p.text, spoken: p.text, ...scores.get(p.index) }))
   // ต่อท่อนย่อยกลับเป็นประโยคเดียว คั่นด้วยช่วงหยุดตรงที่บทเขียน "..."
   for (const s of segments) {
     if (s.pieces.length < 2) continue
@@ -187,6 +287,7 @@ export async function synthVoxcpm(segments, options, onEvent = () => {}) {
       renameSync(tmp, s.out)
     }
   }
+  return { report }
 }
 
 /**

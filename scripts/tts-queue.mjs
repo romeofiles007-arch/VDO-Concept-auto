@@ -33,8 +33,8 @@ try {
     writeProgress(args[0], Number(args[1]), Number(args[2]))
     out({ ok: true })
   } else if (cmd === 'finish') {
-    const { files = {}, seconds } = JSON.parse(stdin().toString('utf8'))
-    finishJob(args[0], Object.fromEntries(Object.entries(files).map(([k, v]) => [k, Buffer.from(v, 'base64')])), { worker: args[1], seconds })
+    const { files = {}, seconds, report } = JSON.parse(stdin().toString('utf8'))
+    finishJob(args[0], Object.fromEntries(Object.entries(files).map(([k, v]) => [k, Buffer.from(v, 'base64')])), { worker: args[1], seconds, ...(Array.isArray(report) ? { report } : {}) })
     out({ ok: true })
   } else if (cmd === 'fail') {
     failJob(args[0], stdin().toString('utf8').trim() || 'พากย์ไม่สำเร็จ', args[1])

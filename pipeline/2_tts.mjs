@@ -19,6 +19,7 @@ import { selectedVoice } from './lib/voices.mjs'
 import { synthCloud, edgeVoiceFits, defaultEdgeVoice, elevenModelFits } from './lib/cloud_tts.mjs'
 import { synthVoxcpm, voxcpmSettings, voxcpmJobSettings } from './lib/voxcpm.mjs'
 import { narrateRemote, workerStatus } from './lib/tts_queue.mjs'
+import { loadReadings, readingsFor, saveMisread } from './lib/readings.mjs'
 import { clearAsrTimeline } from './lib/asr.mjs'
 
 const slug = process.argv[2]
@@ -156,13 +157,20 @@ if (vox) {
   const used = voxcpmSettings(vox.voice, { speed: shared.speed ?? 1, eq: vox.eq, cfg: vox.cfg, steps: vox.steps })
   console.log(`เสียง VoxCPM2 · ${vox.voice} · อารมณ์ ${shared.emotion ?? 'calm'} · ความเร็ว ${used.speed} · โทน ${used.eq ?? 'clear'} · cfg ${used.cfg ?? 2} · steps ${used.steps ?? 10}${vox.remote ? ' · พากย์ที่เครื่องการ์ดจอแรง (คิว)' : ''}`)
   const voxSegments = segments.map((s) => ({ index: s.index, text: s.text, out: join(partsDir, `${String(s.index).padStart(4, '0')}.wav`) }))
-  const voxOptions = { voice: vox.voice, emotion: shared.emotion, speed: shared.speed, cfg: vox.cfg, steps: vox.steps, eq: vox.eq }
+  // คำยาก (บาลี/ชื่อเฉพาะ) → คำอ่าน ส่งไปให้โมเดลพูดแทนตัวสะกด (pipeline/lib/readings.mjs) · บทและซับไตเติลไม่เปลี่ยน
+  const readings = readingsFor(segments.map((s) => s.text).join(' '), loadReadings(slug))
+  if (Object.keys(readings).length) console.log(`คำอ่าน: ${Object.entries(readings).map(([w, r]) => `${w} → ${r}`).join(' · ')}`)
+  const voxOptions = { voice: vox.voice, emotion: shared.emotion, speed: shared.speed, cfg: vox.cfg, steps: vox.steps, eq: vox.eq, readings }
+  // ประโยคที่พากย์ใหม่แล้วยังฟังไม่ตรงบท → เก็บให้แผงข้างแสดง (แก้คำอ่านแล้วพากย์ใหม่ได้)
+  const noteMisread = (report) => {
+    for (const m of saveMisread(slug, report)) console.log(`⚠ ประโยค ${m.index + 1} อาจอ่านเพี้ยน: "${m.text}" (ได้ยิน "${m.heard}")`)
+  }
   try {
     if (vox.remote) {
       // การ์ดเครื่องนี้รัน VoxCPM2 ไม่ได้ (1080 Ti หลุด) → ฝากคิวให้เครื่องการ์ดจอแรงพากย์ (scripts/tts-worker.mjs)
       // เครื่องนั้นปิดอยู่ = รอในคิวจนเปิด · พากย์พัง = ฝากใหม่แล้วรอต่อ · ไม่พากย์เองหรือสลับเสียง รอจนกว่าผู้ใช้กดหยุด
       const { ref, settings } = await voxcpmJobSettings(voxOptions)
-      const done = await narrateRemote({ refWav: ref.wav, refText: ref.text, settings, label: slug }, voxSegments, {
+      const done = await narrateRemote({ refWav: ref.wav, refText: ref.text, settings, label: slug, readings }, voxSegments, {
         onQueued: (id) => {
           const w = workerStatus()
           console.log(`ฝากงานพากย์ ${id} ไว้ในคิว · เครื่องพากย์${w.name ? ` ${w.name}` : ''} ${w.online ? 'ออนไลน์' : 'ปิดอยู่'}`)
@@ -174,8 +182,9 @@ if (vox) {
         },
       })
       console.log(`\nได้เสียงจาก ${done.worker ?? 'เครื่องพากย์'} · ${segments.length} segments ใน ${done.seconds ?? '?'} วิ`)
+      noteMisread(done.report)
     } else {
-      await synthVoxcpm(voxSegments, voxOptions, printEvent)
+      noteMisread((await synthVoxcpm(voxSegments, voxOptions, printEvent))?.report)
     }
   } catch (err) {
     console.error(`\nTTS ล้มเหลว: ${err.message}`)

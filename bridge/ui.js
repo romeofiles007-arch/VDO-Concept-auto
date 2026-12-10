@@ -15,6 +15,7 @@ import { join, resolve, sep, extname } from 'node:path'
 import { ROOT, loadConfig, updateConfig, slugify } from '../pipeline/lib/config.mjs'
 import { topicsPrompt, scriptPrompt, parseTopics, cleanScript, GENRES, noTextOn } from '../pipeline/lib/prompts.mjs'
 import { saveScript, loadScript } from '../pipeline/lib/stage2.mjs'
+import { saveProjectReadings, readingsPanel, setUserReading } from '../pipeline/lib/readings.mjs'
 import { createRunner } from './runner.js'
 import { projectStatus, setupStatus, bgmFile, BGM_EXT, listProjects } from './project.js'
 import { listVoices, readVoice, writeVoice, voiceDir, voiceId, voiceReady, AUDIO_EXT } from '../pipeline/lib/voices.mjs'
@@ -336,13 +337,26 @@ export function createUi({ jobs, enqueue, lastPoll, token, port, json, readBody,
 
     try {
       if (await production.handle(req, res, path)) return true
+      // กล่อง "คำที่อ่านผิดบ่อย" ในแผงข้าง: ประโยคที่เครื่องพากย์ฟังแล้วไม่ตรงบท + แก้คำอ่านเอง (config/readings.json)
+      if (path === '/api/readings') {
+        if (req.method === 'POST') {
+          const { word, reading = '', remove = false } = await readBody(req)
+          try {
+            setUserReading(String(word ?? ''), String(reading ?? ''), { remove: !!remove })
+          } catch (err) {
+            return json(res, 400, { error: err.message }), true
+          }
+        }
+        return json(res, 200, readingsPanel()), true
+      }
+
       if (req.method === 'GET' && path === '/api/state') {
         return json(res, 200, state({ freshSetup: url.searchParams.has('fresh') })), true
       }
 
       // หัวข้อ + บทที่ทำในแผงข้างของ extension → เป็นไฟล์ชุดเดียวกับที่ขั้น 1-2 ของหน้านี้เขียน
       if (req.method === 'POST' && path === '/api/import') {
-        const { topics, n, script, language, targetMinutes } = await readBody(req)
+        const { topics, n, script, language, targetMinutes, readings } = await readBody(req)
         const topic = (topics ?? []).find((t) => t.n === Number(n))
         if (!topic || !String(script ?? '').trim()) return json(res, 400, { error: 'ต้องมีหัวข้อที่เลือกและบทพากย์' }), true
         if (!['th', 'en', 'zh'].includes(language)) return json(res, 400, { error: 'ภาษาต้องเป็น th, en หรือ zh' }), true
@@ -355,8 +369,12 @@ export function createUi({ jobs, enqueue, lastPoll, token, port, json, readBody,
         config.script.targetMinutes = Number(targetMinutes) || config.script.targetMinutes
         // บทเดิมไม่เปลี่ยน → ไม่เขียนทับ ไม่งั้นเสียง/ภาพที่ทำไว้แล้วจะถูกนับว่าเก่ากว่าบท
         const existing = loadScript(config, topic.title)
-        if (existing && existing.script.trim() === cleanScript(String(script)).trim()) return json(res, 200, { slug: existing.slug }), true
+        if (existing && existing.script.trim() === cleanScript(String(script)).trim()) {
+          saveProjectReadings(existing.slug, readings)
+          return json(res, 200, { slug: existing.slug }), true
+        }
         const saved = saveScript(config, topic.title, String(script))
+        saveProjectReadings(saved.slug, readings)
         return json(res, 200, { slug: saved.slug }), true
       }
 

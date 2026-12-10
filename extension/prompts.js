@@ -4,6 +4,7 @@
  *
  * Blueprint คือแหล่งความจริงเดียวของกติกาทั้งหมด — ส่งไปทั้งฉบับทุกครั้ง ไม่สรุปย่อ
  */
+import { parseReadingsBlock, READINGS_RULE } from './readings_block.js'
 export const BLUEPRINT_FILE = 'VDO Concept.txt' // Blueprint (V4 หลากหลายแนว)
 
 const LANG = {
@@ -241,7 +242,7 @@ ${insightsRule(insights, 'script')}ข้อกำหนดของ output — 
 - 1 บรรทัด = 1 ช่วงลมหายใจ (ประโยคสั้น 6-14 คำ)
 - ใช้ ... แทนช่วงพักสั้น, เว้นบรรทัดว่างแทนการขึ้นบทใหม่
 - ห้ามใส่ [pause] marker ใดๆ
-- ${vo.person}${engage ? `\n${engageRule(language)}` : ''}`
+- ${vo.person}${engage ? `\n${engageRule(language)}` : ''}${language === 'th' ? `\n${READINGS_RULE}` : ''}`
 }
 
 /** พากย์จีน (zh) */
@@ -270,7 +271,8 @@ export function engageRule(language = 'th') {
 
 /** ตัดคำนำ/คำปิดท้าย/markdown ที่โมเดลชอบแถมมา ให้เหลือ narration ล้วนตาม OUTPUT 2 */
 export function cleanScript(text) {
-  return text
+  // รายการ "คำอ่าน:" ท้ายบทไม่ใช่ narration (pipeline เก็บแยกไว้ให้เสียงพากย์)
+  return parseReadingsBlock(text).text
     .replace(/^```[\w]*\n?|```$/gm, '')
     .split('\n')
     .filter((line) => {

@@ -2,6 +2,7 @@ import { writeFileSync, readFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { projectDir, slugify, ROOT } from './config.mjs'
 import { cleanScript } from './prompts.mjs'
+import { parseReadingsBlock, saveProjectReadings } from './readings.mjs'
 import { estimateMinutes } from './segment.mjs'
 
 // ห่างจากเป้าเกินนี้ถือว่าต้องสั่งใหม่หรือแก้เองก่อนไปขั้นที่ 2
@@ -18,6 +19,8 @@ export function saveScript(config, title, raw) {
   const file = join(dir, `script_${slug}.txt`)
 
   writeFileSync(file, script, 'utf8')
+  // คำอ่านของคำยากที่ ChatGPT แนบท้ายบท → เสียงพากย์ใช้แทนตัวสะกด (pipeline/lib/readings.mjs)
+  saveProjectReadings(slug, parseReadingsBlock(raw).readings)
   writeFileSync(join(dir, 'title.txt'), title, 'utf8')
   // ขั้นถัดไปต้องรู้ว่าสคริปต์เป็นภาษาอะไร เพื่อเลือก TTS engine ให้ถูก
   writeFileSync(

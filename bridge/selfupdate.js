@@ -40,7 +40,7 @@ function fingerprint(dirs, filter = CODE_EXT) {
 }
 
 // โค้ดที่ process ของ bridge โหลดค้างไว้ในหน่วยความจำ
-const BRIDGE_CODE = ['bridge', 'pipeline/lib', 'extension/prompts.js']
+const BRIDGE_CODE = ['bridge', 'pipeline/lib', 'extension/prompts.js', 'extension/readings_block.js']
 const BRIDGE_FILTER = /\.m?js$/i
 export const extensionVersion = () => fingerprint(['extension'])
 
