@@ -7,6 +7,10 @@
  *
  * แบบ Active (คาราโอเกะ): ตัวหนาขอบดำ ไม่มีกล่อง คำที่กำลังพูดเปลี่ยนสีทีละคำ + เด้งตอนขึ้นจอ
  * เวลาของแต่ละคำประมาณจากความยาวคำในประโยค (TTS พูดสม่ำเสมอ) — ไม่ต้องถอดเสียงซ้ำ
+ *
+ * แบบไล่สี (fill): ตัวใหญ่บรรทัดเดียว คำที่พูดไปแล้วกลายเป็นสีส้มไล่เฉดทีละคำ คำที่ยังไม่พูดเป็นสีขาว ขอบเข้มหนา
+ * (ผู้ใช้ส่งภาพตัวอย่าง 10 ธ.ค. 2026) — libass ไล่เฉดสีในตัวอักษรไม่ได้ → วาดซ้อน 3 ชั้น แต่ละชั้นตัด (\clip) เป็นแถบ
+ * เหลือง/ส้ม/ส้มเข้ม จากบนลงล่าง · คำที่พูดใช้ \kf (ไล่สีจากซ้ายไปขวาตามเวลาพูด)
  */
 
 export const SUBTITLE_STYLES = {
@@ -20,6 +24,24 @@ export const SUBTITLE_STYLES = {
   'active-pop': { label: 'Active · เหลืองป๊อป ไฮไลต์ส้ม', active: true, text: 'FFE14D', hi: 'FF7A1A', outline: '111111' },
   'active-purple': { label: 'Active · ม่วงคาราโอเกะ', active: true, text: 'F4EEFF', hi: 'B964FF', outline: '1E0E30' },
   'active-green': { label: 'Active · เขียวเกม', active: true, text: '8CFF7A', hi: 'F4FF4D', outline: '0E2A12' },
+  // ไล่สีตามเสียง — ตัวใหญ่บรรทัดเดียว คำที่พูดแล้วเปลี่ยนเป็นสีที่เลือก (ไล่เฉด บน→ล่าง) · ผู้ใช้ขอให้เปลี่ยนสีได้ (10 ธ.ค. 2026)
+  ...fillStyles({
+    orange: ['ส้ม', ['FFC21F', 'FF9A0D', 'FF6A00'], '2A1405'],
+    yellow: ['เหลือง', ['FFF27A', 'FFE11F', 'FFC400'], '2A2205'],
+    gold: ['ทอง', ['FFE9A0', 'F2C14E', 'C98A12'], '2A1A05'],
+    red: ['แดง', ['FF8A7A', 'FF4A3D', 'E01E1E'], '2A0505'],
+    pink: ['ชมพู', ['FFB3E0', 'FF6FC0', 'F0369E'], '2E0620'],
+    purple: ['ม่วง', ['E0B8FF', 'B97BFF', '8A3DF0'], '1A0630'],
+    blue: ['ฟ้า', ['A8F2FF', '4FD2FF', '1A9BFF'], '051A2E'],
+    green: ['เขียว', ['C8FF8A', '7EEB4A', '2FBF2F'], '062A0A'],
+  }),
+}
+
+/** { 'fill-orange': {...}, ... } — คำที่ยังไม่พูดเป็นสีขาวทุกแบบ */
+function fillStyles(colors) {
+  return Object.fromEntries(
+    Object.entries(colors).map(([id, [name, bands, outline]]) => [`fill-${id}`, { label: `ไล่สีตามเสียง · ${name} (ตัวใหญ่บรรทัดเดียว)`, fill: true, text: 'FFFFFF', bands, outline }]),
+  )
 }
 
 // สระบน/ล่าง วรรณยุกต์ ไม่กินความกว้าง
@@ -77,6 +99,7 @@ const escapeAss = (s) => s.replace(/\\/g, '\\\\').replace(/[{}]/g, (c) => (c ===
 export function buildAss(entries, { width: W, height: H, style = 'black' }) {
   const st = SUBTITLE_STYLES[style] ?? SUBTITLE_STYLES.black
   if (st.active) return buildActiveAss(entries, { W, H, st })
+  if (st.fill) return buildFillAss(entries, { W, H, st })
   const portrait = H > W
   const fontSize = portrait ? 66 : 54
   const maxChars = portrait ? 18 : 40
@@ -196,6 +219,116 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         const pop = k === 0 ? '{\\fscx82\\fscy82\\t(0,120,\\fscx100\\fscy100)}' : ''
         events.push(`Dialogue: 0,${assTime(from)},${assTime(to)},Default,,0,0,0,,${pop}${body}`)
       })
+    })
+  })
+  return header + events.join('\n') + '\n'
+}
+
+/**
+ * ซับแบบไล่สี — 1 หน้าจอ = 1 บรรทัดสั้น คำที่พูดแล้วเป็นสีส้ม (ไล่เฉดบน→ล่าง) คำที่ยังไม่พูดสีขาว
+ * ชั้น 0 = ตัวเต็มพร้อมขอบ/เงา สีส้มเข้ม · ชั้น 1, 2 = ไม่มีขอบ ตัดเหลือแถบบน สีอ่อนลง → ดูเป็นไล่เฉด
+ */
+function buildFillAss(entries, { W, H, st }) {
+  const portrait = H > W
+  const fontSize = portrait ? 152 : 100
+  const maxChars = portrait ? 11 : 22
+  const outline = portrait ? 11 : 8
+  const shadow = portrait ? 7 : 5
+  const base = portrait ? Math.round(H * 0.73) : Math.round(H * 0.9) // เส้นล่างของบรรทัด (\an2 + \pos)
+  const white = assColor(st.text)
+  const [top, mid, bottom] = st.bands.map((c) => assColor(c))
+  // ช่วงตัวอักษรไทยจริง (ไม่นับสระล่าง/บน): ประมาณ 0.3–0.95 ของขนาดฟอนต์เหนือเส้นล่างของกล่องข้อความ
+  const glyphBottom = base - Math.round(fontSize * 0.3)
+  const glyphTop = base - Math.round(fontSize * 0.95)
+  const cut1 = Math.round(glyphTop + (glyphBottom - glyphTop) * 0.38)
+  const cut2 = Math.round(glyphTop + (glyphBottom - glyphTop) * 0.72)
+
+  const header = `[Script Info]
+ScriptType: v4.00+
+PlayResX: ${W}
+PlayResY: ${H}
+WrapStyle: 2
+ScaledBorderAndShadow: yes
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Default,${fontFor(entries)},${fontSize},${bottom},${white},${assColor(st.outline)},&H70000000,-1,0,0,0,100,100,0,0,1,${outline},${shadow},2,40,40,0,222
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+`
+  // คำที่ห้ามขึ้นบรรทัดกลางคำ (โปรแกรม China/พุทธ/๑บาท ใช้คำในพจนานุกรมคำอ่าน — โปรแกรมนี้ยังไม่มี)
+  const hard = []
+  const events = []
+  entries.forEach((e, i) => {
+    const text = String(e.text ?? '').trim()
+    if (!text) return
+    const end = holdEnd(entries, i)
+    const flat = text.replace(/\s+/g, ' ')
+    const spans = []
+    for (const w of hard) for (let k = flat.indexOf(w); k >= 0; k = flat.indexOf(w, k + w.length)) spans.push([k, k + w.length])
+    // คำที่แสดง — จุด/... ไม่แสดง (แบบในภาพตัวอย่าง) แต่เป็นช่วงหยุด ให้สีค้างที่คำก่อนหน้า · ช่องว่างเก็บไว้เป็นช่องว่างในบรรทัด
+    const words = []
+    for (const { segment, index, isWordLike } of segmenter.segment(flat)) {
+      const bare = segment.trim()
+      const prev = words.at(-1)
+      if (bare && prev && !prev.space && !prev.pause && spans.some(([a, b]) => index > a && index < b && prev.index >= a)) {
+        prev.text += bare
+        prev.w += wordWeight(bare)
+        continue
+      }
+      if (!bare || /^[.…,]+$/.test(bare)) {
+        if (words.length) {
+          words.at(-1).pause += /[.…]/.test(segment) ? 1 : 0
+          words.at(-1).space ||= /\s/.test(segment)
+        }
+        continue
+      }
+      words.push({ text: bare, index, w: isWordLike ? wordWeight(bare) : 0.5, pause: 0, space: false })
+    }
+    if (!words.length) return
+    // แบ่งบรรทัดจากคำ ให้ยาวใกล้กันทุกบรรทัด (ไม่นับจุดที่ไม่แสดง) · บรรทัดท้ายสั้นมากรวมกับบรรทัดก่อน
+    const total = words.reduce((n, w) => n + width(w.text), 0)
+    const target = total / Math.max(1, Math.ceil(total / maxChars))
+    const lines = [[]]
+    let cur = 0
+    for (const w of words) {
+      // ขึ้นบรรทัดใหม่เมื่อยาวเกินเป้า หรือเจอช่องว่างในบท (จบวลี) หลังได้ความยาวพอสมควรแล้ว
+      const prev = lines.at(-1).at(-1)
+      if (cur > 0 && (cur + width(w.text) > target + 1.5 || (prev?.space && cur >= target * 0.6))) {
+        lines.push([])
+        cur = 0
+      }
+      lines.at(-1).push(w)
+      cur += width(w.text)
+    }
+    const lineWidth = (ws) => ws.reduce((n, w) => n + width(w.text), 0)
+    if (lines.length > 1 && lineWidth(lines.at(-1)) < target * 0.4 && lineWidth(lines.at(-2)) + lineWidth(lines.at(-1)) <= maxChars + 3) {
+      lines.splice(-2, 2, [...lines.at(-2), ...lines.at(-1)])
+    }
+    // เวลาพูดแบ่งตามน้ำหนักคำ (เหมือนแบบ Active) — เวลาหยุดหลังคำนับรวมในคำนั้น
+    const totalW = words.reduce((n, w) => n + w.w + w.pause, 0) || 1
+    const speak = Math.max(0.3, e.end - e.start)
+    let t = e.start
+    for (const w of words) {
+      w.start = t
+      t += speak * ((w.w + w.pause) / totalW)
+      w.end = t
+    }
+    lines.forEach((shown, l) => {
+      const from = shown[0].start
+      const to = l === lines.length - 1 ? end : lines[l + 1][0].start
+      if (to - from < 0.01) return
+      // \kf = เวลาไล่สีของคำ (หน่วย 1/100 วิ) นับต่อกันจากเวลาเริ่มของบรรทัด
+      const body = shown.map((w, k) => `{\\kf${Math.max(0, Math.round((w.end - w.start) * 100))}}${escapeAss(w.text)}${w.space && k < shown.length - 1 ? ' ' : ''}`).join('')
+      // คำเดียวยาวเกินจอ (ชื่อบาลียาวๆ) → บีบแนวนอน ไม่บีบแนวตั้ง แถบสีไล่เฉดจะได้ตรงตัวอักษร
+      const sx = Math.min(100, Math.round(((maxChars + 3) / lineWidth(shown)) * 100))
+      const at = `\\an2\\pos(${Math.round(W / 2)},${base})`
+      const pop = `\\fscx${Math.round(sx * 0.86)}\\fscy86\\t(0,110,\\fscx${sx}\\fscy100)`
+      const layer = (n, extra) => `Dialogue: ${n},${assTime(from)},${assTime(to)},Default,,0,0,0,,{${at}${pop}${extra}}${body}`
+      events.push(layer(0, ''))
+      events.push(layer(1, `\\bord0\\shad0\\1c${mid}\\clip(0,0,${W},${cut2})`))
+      events.push(layer(2, `\\bord0\\shad0\\1c${top}\\clip(0,0,${W},${cut1})`))
     })
   })
   return header + events.join('\n') + '\n'
