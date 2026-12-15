@@ -213,14 +213,21 @@ async function choose(root, label) {
  * รองรับทั้งสองแบบ: มีปุ่ม radio → ใช้แบบเดิม · ไม่มี → เลือกจากเมนู (ตรวจกับหน้าจริงแล้ว 4 ธ.ค. 2026)
  */
 const RATIO_RE = /(\d{1,2}:\d{1,2})/
-const ratioTrigger = (root) => $$('button.aspect-ratio-menu-trigger', root ?? document).find(visible)
-const ratioRadio = (root, ratio) => $$('button[role="radio"]', root ?? document).find((b) => text(b).split(' ').pop() === ratio)
+function ratioTrigger(root) {
+  const choices = $$('button.aspect-ratio-menu-trigger', root ?? document).filter(visible)
+  return choices.length === 1 ? choices[0] : null
+}
+function ratioRadio(root, ratio) {
+  const choices = $$('button[role="radio"]', root ?? document).filter(visible).filter((b) => text(b).split(' ').pop() === ratio)
+  return choices.length === 1 ? choices[0] : null
+}
 const ratioMenuItems = () => $$('[role="menuitemradio"]').filter(visible)
 
 function currentRatio(root) {
-  const radio = $$('button[role="radio"]', root ?? document)
-    .find((b) => b.getAttribute('aria-checked') === 'true' && /^\d+:\d+$/.test(text(b).split(' ').pop()))
-  if (radio) return text(radio).split(' ').pop()
+  const selected = $$('button[role="radio"]', root ?? document).filter(visible)
+    .filter((b) => b.getAttribute('aria-checked') === 'true' && /^\d+:\d+$/.test(text(b).split(' ').pop()))
+  if (selected.length === 1) return text(selected[0]).split(' ').pop()
+  if (selected.length > 1) return ''
   const trigger = ratioTrigger(root)
   if (!trigger) return ''
   return (RATIO_RE.exec(trigger.getAttribute('aria-label') || text(trigger)) ?? [])[1] ?? ''
@@ -228,23 +235,27 @@ function currentRatio(root) {
 
 /** ตั้งสัดส่วนภาพ — getRoot ต้อง query แผงใหม่ทุกครั้ง (แผงวาดใหม่หลังกด) · คืน true เมื่อตั้งได้ตรง */
 async function setRatio(getRoot, ratio) {
+  const timeoutOnly = (error) => { if (error?.code !== 'FLOW_WAIT_TIMEOUT') throw error; return null }
+  const enabled = (el) => el && el.isConnected !== false && !el.disabled && el.getAttribute?.('aria-disabled') !== 'true'
+  if (!getRoot()) return false
   if (currentRatio(getRoot()) === ratio) return true
   const radio = ratioRadio(getRoot(), ratio)
   if (radio) {
+    if (!enabled(radio)) return false
     realClick(radio)
     await sleep(600)
     return currentRatio(getRoot()) === ratio
   }
   const trigger = ratioTrigger(getRoot())
-  if (!trigger) return false
+  if (!enabled(trigger)) return false
   realClick(trigger)
-  const item = await waitFor(() => ratioMenuItems().find((m) => (RATIO_RE.exec(text(m)) ?? [])[1] === ratio), {
+  const item = await waitFor(() => ratioMenuItems().find((m) => enabled(m) && (RATIO_RE.exec(text(m)) ?? [])[1] === ratio), {
     timeout: 4000,
     label: `เมนูสัดส่วน ${ratio}`,
-  }).catch(() => null)
+  }).catch(timeoutOnly)
   if (item) realClick(item)
   else escapeMenus(document, { documentToo: false, backdrop: false }) // ไม่มีสัดส่วนนี้ในเมนู → ปิดเมนู ไม่กดอะไร
-  await waitFor(() => !ratioMenuItems().length, { timeout: 1500, label: 'ปิดเมนูสัดส่วน' }).catch(() => null)
+  await waitFor(() => !ratioMenuItems().length, { timeout: 1500, label: 'ปิดเมนูสัดส่วน' }).catch(timeoutOnly)
   await sleep(500)
   return currentRatio(getRoot()) === ratio
 }
@@ -267,16 +278,24 @@ async function closeStrayMenus() {
 }
 
 /** เปิดเมนูรุ่นแล้วกดรุ่นที่ต้องการ — เทียบชื่อแบบไม่สนภาษาแต่ทั้งคำ ไม่เจอ → ปิดเมนู ไม่กดอะไร (ลองรอบถัดไป) */
-async function pickModelFromMenu(modelBtn, model) {
+async function pickModelFromMenu(modelBtn, model, attempt = 1) {
   await closeStrayMenus()
-  realClick(modelBtn)
-  const item = await waitFor(() => menuItems().find((m) => sameModel(labelText(m), model)), {
+  if (modelBtn.disabled || modelBtn.getAttribute?.('aria-disabled') === 'true' || modelBtn.isConnected === false) throw new Error('ปุ่มโมเดล Flow ยังไม่พร้อมกด — หยุดก่อนส่ง prompt')
+  if (attempt % 2 === 1) modelBtn.click()
+  else realClick(modelBtn)
+  const item = await waitFor(() => {
+    const choices = menuItems().filter((m) => sameModel(labelText(m), model) && !m.disabled && m.getAttribute?.('aria-disabled') !== 'true' && m.isConnected !== false)
+    return choices.length === 1 ? choices[0] : null
+  }, {
     timeout: 5000,
     label: `เมนูโมเดล ${model}`,
-  }).catch(() => null)
-  if (item) realClick(item)
-  else escapeMenus(document, { backdrop: false }) // เมนูไม่เปิด/ถูกวาดทับ/ไม่มีรุ่นนี้ → ปิดแล้วลองรอบใหม่
+  }).catch((error) => { if (error?.code !== 'FLOW_WAIT_TIMEOUT') throw error; return null })
+  if (item) {
+    if (attempt % 2 === 1) item.click()
+    else realClick(item)
+  } else escapeMenus(document, { backdrop: false }) // เมนูไม่เปิด/ถูกวาดทับ/ไม่มีรุ่นนี้ → ปิดแล้วลองรอบใหม่
   await sleep(700)
+  return !!item
 }
 
 /** หน้า "Project not found" (/404?reason=project) — project ของบัญชี Google อื่น/ถูกลบ ไม่มีปุ่ม New project บนหน้านี้ */
@@ -337,7 +356,9 @@ async function verifyFreeSettings(model, ratio = "16:9") {
   const readPane = () => {
     const p = pane()
     if (!p) return null
-    const on = (label) => $$('button[role="radio"]', p).find((b) => lastWordIs(b, label))?.getAttribute('aria-checked') === 'true'
+    const radios = $$('button[role="radio"]', p).filter(visible)
+    const on = (label) => radios.filter((b) => lastWordIs(b, label)).length === 1 && radios.find((b) => lastWordIs(b, label))?.getAttribute('aria-checked') === 'true'
+    const counts = radios.filter((b) => b.getAttribute('aria-checked') === 'true' && /(^|\s)x\d$/.test(text(b)))
     const modelBtn = byAria(L.modelFamily, p)[0]
     return {
       modelBtn,
@@ -345,7 +366,7 @@ async function verifyFreeSettings(model, ratio = "16:9") {
         image: on(L.image),
         ratio: currentRatio(p) === ratio,
         ratioNow: currentRatio(p),
-        x1: on('x1'),
+        x1: counts.length === 1 && lastWordIs(counts[0], 'x1'),
         model: labelText(modelBtn).replace(/arrow_drop_down/, '').replace(/^\S+\s/, '').trim(),
         sameModel: sameModel(labelText(modelBtn), model),
       },
@@ -355,6 +376,8 @@ async function verifyFreeSettings(model, ratio = "16:9") {
   // ชื่อรุ่นเทียบไม่สนภาษา (หน้าแปลแล้วเป็น "นาโน บานานา 2 Lite") — ตัวตรวจ 0 credits ด้านล่างยังเป็นด่านสุดท้ายเสมอ
   const ready = (st) => st.image && st.ratio && st.x1 && st.sameModel
 
+  const timeoutOnly = (error) => { if (error?.code !== 'FLOW_WAIT_TIMEOUT') throw error; return null }
+  const settle = () => waitSettled(pane, { quietMs: 1200, timeout: 6000, requireStable: true })
   let cur = null
   for (let attempt = 1; attempt <= 4; attempt++) {
     if (!pane()) {
@@ -362,20 +385,41 @@ async function verifyFreeSettings(model, ratio = "16:9") {
       await waitFor(pane, { label: 'หน้าตั้งค่าโมเดล' })
       await sleep(400)
     }
+    await settle()
     cur = readPane()
     if (cur && ready(cur.state)) break
-    const imageBtn = $$('button[role="radio"]', pane() ?? document).find((b) => lastWordIs(b, L.image))
+    const imageBtn = pane() && $$('button[role="radio"]', pane()).filter(visible).find((b) => lastWordIs(b, L.image))
     if (imageBtn && imageBtn.getAttribute('aria-checked') !== 'true') {
-      realClick(imageBtn)
-      await sleep(600) // Image/Video สลับแล้วแผงวาดตัวเลือกโมเดลใหม่
+      if (imageBtn.disabled || imageBtn.getAttribute('aria-disabled') === 'true' || imageBtn.isConnected === false) throw new Error('ปุ่ม Image ของ Flow ยังไม่พร้อมกด — หยุดก่อนส่ง prompt')
+      if (attempt % 2 === 1) imageBtn.click()
+      else realClick(imageBtn)
+      await waitFor(() => readPane()?.state.image, { timeout: 4000, label: 'ยืนยันโหมด Image' }).catch(timeoutOnly)
+      await settle()
     }
-    if (pane()) await setRatio(pane, ratio)
     cur = readPane()
-    if (cur?.modelBtn && !cur.state.sameModel) await pickModelFromMenu(cur.modelBtn, model)
-    const x1 = $$('button[role="radio"]', pane() ?? document).find((b) => text(b).split(' ').pop() === 'x1')
-    if (x1 && x1.getAttribute('aria-checked') !== 'true') {
-      realClick(x1)
-      await sleep(500)
+    if (cur?.modelBtn && !cur.state.sameModel) {
+      if (!await pickModelFromMenu(cur.modelBtn, model, attempt)) throw new Error('ไม่มีรุ่น ' + model + ' ในเมนูของช่องสร้างภาพ Flow — หยุดก่อนส่ง prompt')
+      await waitFor(() => readPane()?.state.sameModel, { timeout: 4000, label: 'ยืนยันโมเดล ' + model }).catch(timeoutOnly)
+      await settle()
+    }
+    if (pane()) {
+      await setRatio(pane, ratio)
+      await waitFor(() => readPane()?.state.ratio, { timeout: 4000, label: 'ยืนยันสัดส่วน ' + ratio }).catch(timeoutOnly)
+      await settle()
+    }
+    const x1 = await waitFor(() => {
+      const p = pane()
+      if (!p) return null
+      const choices = $$('button[role="radio"]', p).filter(visible).filter((b) => text(b).split(' ').pop() === 'x1')
+      const btn = choices.length === 1 ? choices[0] : null
+      return btn && btn.isConnected !== false && !btn.disabled && btn.getAttribute('aria-disabled') !== 'true' ? btn : null
+    }, { timeout: 4000, label: 'x1 ที่พร้อมกด' }).catch(timeoutOnly)
+    if (!x1) throw new Error('ไม่พบตัวเลือก x1 ที่พร้อมกดและระบุได้ชัดเจนในช่องสร้างภาพของ Flow')
+    if (x1.getAttribute('aria-checked') !== 'true') {
+      if (attempt % 2 === 1) x1.click()
+      else realClick(x1)
+      await waitFor(() => readPane()?.state.x1, { timeout: 4000, label: 'ยืนยัน x1' }).catch(timeoutOnly)
+      await settle()
     }
     cur = readPane()
     if (cur && ready(cur.state)) break
@@ -385,7 +429,9 @@ async function verifyFreeSettings(model, ratio = "16:9") {
     }
   }
   await sleep(500)
-  const credits = readPane()?.credits
+  const final = readPane()
+  if (!final || !ready(final.state)) throw new Error('ค่าของช่องสร้างภาพ Flow เปลี่ยนก่อนตรวจเครดิต — หยุดก่อนส่ง prompt')
+  const credits = final.credits
   // ปิดแผงตั้งค่า: Escape ถึงตัวเมนู + document + backdrop · ยังไม่ปิดลองอีกครั้ง ไม่หยุดงานเพราะเรื่องนี้
   for (let i = 0; i < 2 && pane(); i++) {
     escapeMenus()
