@@ -278,6 +278,11 @@ async function pickModelFromMenu(modelBtn, model) {
 /** หน้า "Project not found" (/404?reason=project) — project ของบัญชี Google อื่น/ถูกลบ ไม่มีปุ่ม New project บนหน้านี้ */
 const projectNotFound = () => /^(?:\/u\/\d+)?\/404\b/.test(location.pathname) || /Project not found|ไม่พบโปรเจ็?กต์/i.test(text(document.body).slice(0, 300))
 
+function projectsTab() {
+  return $$('button, [role="tab"]').find((b) => visible(b) &&
+    /^(?:grid_view\s*)?(?:Projects|โปรเจ็กต์|โปรเจกต์|โครงการ)$/i.test(text(b)))
+}
+
 async function openProject() {
   if (/\/project\//.test(location.pathname)) return
   if (projectNotFound()) {
@@ -286,7 +291,18 @@ async function openProject() {
     const back = $$('a, button').find((el) => visible(el) && /Back to projects|กลับไปที่โปรเจ็?กต์/i.test(text(el)))
     if (back) realClick(back)
   }
-  const btn = await waitFor(SEL.newProject, { timeout: 30_000, label: 'ปุ่ม New project / โปรเจ็กต์ใหม่' }).catch((err) => {
+  // Flow opens on Quick Flows; switch to Projects once while the list loads.
+  let switched = false
+  const btn = await waitFor(() => {
+    const create = SEL.newProject()
+    if (create) return create
+    const tab = !switched && projectsTab()
+    if (tab && tab.getAttribute('aria-selected') !== 'true') {
+      switched = true
+      tab.click()
+    }
+    return null
+  }, { timeout: 30_000, label: 'ปุ่ม New project / โปรเจ็กต์ใหม่' }).catch((err) => {
     const signIn = $$('a, button').some((el) => visible(el) && /^\s*sign in\s*$|เข้าสู่ระบบ/i.test(text(el)))
     if (signIn) throw new Error('Chrome โปรไฟล์นี้ยังไม่ได้ลงชื่อเข้าใช้ Google Flow — ลงชื่อเข้าใช้ในแท็บ Flow ก่อนแล้วกดทำต่อ')
     if (projectNotFound()) throw new Error(`เปิด project ของ Flow ไม่ได้ (Project not found — น่าจะเป็นของบัญชี Google อื่น) และกลับหน้ารายการ project ไม่สำเร็จ (${location.href.split('?')[0]})`)
@@ -1038,7 +1054,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   // หน้าตรวจความพร้อม: เห็นปุ่ม New project หรืออยู่ใน project = ล็อกอินแล้ว · เห็นปุ่ม Sign in = ยัง
   if (msg.type === 'PING') {
     const signIn = $$('a, button').some((el) => visible(el) && /^\s*sign in\s*$|เข้าสู่ระบบ/i.test(text(el)))
-    const inside = /\/project\//.test(location.pathname) || !!SEL.newProject()
+    const inside = /\/project\//.test(location.pathname) || !!SEL.newProject() || !!projectsTab()
     sendResponse({ ok: true, loggedIn: signIn ? false : inside ? true : null, url: location.href, running, translated: pageTranslated() })
     return
   }
