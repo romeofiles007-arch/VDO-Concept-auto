@@ -46,7 +46,11 @@ async function waitFor(fn, { timeout = 20_000, interval = 250, label = 'หน�
   for (;;) {
     const value = fn()
     if (value) return value
-    if (Date.now() > deadline) throw new Error(`รอ ${label} ไม่เจอ (${Math.round(timeout / 1000)} วิ) — หน้า Google Flow อาจเปลี่ยน`)
+    if (Date.now() > deadline) {
+      const error = new Error(`รอ ${label} ไม่เจอ (${Math.round(timeout / 1000)} วิ) — หน้า Google Flow อาจเปลี่ยน`)
+      error.code = 'FLOW_WAIT_TIMEOUT'
+      throw error
+    }
     await sleep(interval)
   }
 }
@@ -392,19 +396,20 @@ async function verifyFreeSettings(model, ratio = "16:9") {
 }
 
 /** รอจน DOM ของ element หยุดเปลี่ยน — แผง Agent settings โหลดค่าที่บันทึกไว้จาก server แล้ววาดใหม่หลังเปิดไม่กี่ร้อยมิลลิวินาที */
-async function waitSettled(getRoot, { quietMs = 1200, timeout = 15_000 } = {}) {
+async function waitSettled(getRoot, { quietMs = 1200, timeout = 15_000, requireStable = false } = {}) {
   const deadline = Date.now() + timeout
   let last = ''
   let since = Date.now()
   while (Date.now() < deadline) {
     const root = getRoot()
-    const snapshot = root ? root.innerHTML.length + '|' + $$('[aria-checked="true"], input:checked', root).length + '|' + text(root) : ''
+    const snapshot = root ? root.innerHTML + '|' + $$('input:checked', root).map((input) => input.value).join('|') : ''
     if (snapshot !== last) {
       last = snapshot
       since = Date.now()
     } else if (root && Date.now() - since >= quietMs) return root
     await sleep(200)
   }
+  if (requireStable) throw new Error('แผง Agent settings ยังเปลี่ยนค่าหรือปิดไปเอง — หยุดก่อนส่ง prompt')
   return getRoot()
 }
 
@@ -425,6 +430,64 @@ const AGENT = {
   },
   models: () => $$('label.radio-option', AGENT.sub() ?? document),
   radios: (root) => $$('button[role="radio"]', root ?? document),
+}
+
+/** Apply one setting at a time; Flow saves asynchronously and may redraw the controls. */
+async function setAgentImageDefaults(model, ratio) {
+  const state = () => {
+    const sub = AGENT.sub()
+    if (!sub) throw new Error('หน้าค่าเริ่มต้นของรูปภาพใน Agent ปิดไปเอง — หยุดก่อนส่ง prompt')
+    const selected = AGENT.models().filter(visible).filter((o) => o.classList.contains('radio-option-selected'))
+    const picked = selected.length === 1 ? selected[0] : null
+    const checked = (re) => {
+      const selected = AGENT.radios(sub).filter(visible).filter((b) => b.getAttribute('aria-checked') === 'true' && re.test(text(b)))
+      return selected.length === 1 ? text(selected[0]).split(' ').pop() : ''
+    }
+    return { model: labelText(picked), sameModel: sameModel(labelText(picked), model), ratio: currentRatio(sub), count: checked(/(^|\s)x\d$/) }
+  }
+  const fail = (label) => {
+    const st = state()
+    throw new Error('ตั้ง ' + label + ' ใน Agent settings ไม่สำเร็จ (ตอนนี้: ' + (st.model || '?') + ' · ' + (st.ratio || '?') + ' · ' + (st.count || '?') + ') — ต้องการ ' + model + ' · ' + ratio + ' · x1')
+  }
+  const timeoutOnly = (error) => {
+    if (error?.code !== 'FLOW_WAIT_TIMEOUT') throw error
+    return null
+  }
+  const settle = () => waitSettled(AGENT.sub, { quietMs: 1200, timeout: 6000, requireStable: true })
+  const apply = async (label, ready, find) => {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (ready()) return
+      const target = await waitFor(() => {
+        const candidate = find()
+        return candidate && candidate.isConnected !== false && !candidate.disabled && candidate.getAttribute?.('aria-disabled') !== 'true' ? candidate : null
+      }, { timeout: 4000, label: 'ตัวเลือก ' + label + ' ที่พร้อมกด' }).catch(timeoutOnly)
+      if (!target) throw new Error('ไม่พบตัวเลือก ' + label + ' ที่พร้อมกดและระบุได้ชัดเจนในหน้าค่าเริ่มต้นของรูปภาพของ Agent')
+      // Native activation works with controls that ignore a dispatched mouse sequence.
+      if (attempt % 2 === 0) target.click()
+      else realClick(target)
+      await waitFor(ready, { timeout: 4000, label: 'ยืนยัน ' + label }).catch(timeoutOnly)
+      await settle()
+    }
+    if (!ready()) fail(label)
+  }
+  await settle()
+  await apply(model, () => state().sameModel, () => {
+    const options = AGENT.models().filter(visible).filter((o) => sameModel(labelText(o), model))
+    return options.length === 1 ? options[0] : null
+  })
+  for (let attempt = 0; attempt < 3 && state().ratio !== ratio; attempt++) {
+    await setRatio(AGENT.sub, ratio)
+    await waitFor(() => state().ratio === ratio, { timeout: 4000, label: 'ยืนยันสัดส่วน ' + ratio }).catch(timeoutOnly)
+    await settle()
+  }
+  if (state().ratio !== ratio) fail('สัดส่วน ' + ratio)
+  await apply('x1', () => state().count === 'x1', () => {
+    const options = AGENT.radios(AGENT.sub()).filter(visible).filter((b) => text(b).split(' ').pop() === 'x1')
+    return options.length === 1 ? options[0] : null
+  })
+  const st = state()
+  if (!st.sameModel || st.ratio !== ratio || st.count !== 'x1') fail('ค่าเริ่มต้นของรูปภาพ')
+  return st
 }
 
 async function configureAgent(model, { dryRun, ratio = "16:9" }) {
@@ -463,46 +526,7 @@ async function configureAgent(model, { dryRun, ratio = "16:9" }) {
   if (!AGENT.sub()) await waitFor(AGENT.sub, { timeout: 4000, label: 'หน้าค่าเริ่มต้นของรูปภาพ' })
   await waitSettled(AGENT.sub, { quietMs: 600, timeout: 6000 })
 
-  // 3) รุ่น · สัดส่วน · จำนวน — ทุกครั้งต้อง query ใหม่ แผงวาดใหม่แล้ว element เดิมหลุดจากหน้า คลิกไปก็ไม่มีผล
-  const picked = () => AGENT.models().find((o) => o.classList.contains('radio-option-selected'))
-  const state = () => {
-    const sub = AGENT.sub()
-    const checked = (re) => text(AGENT.radios(sub).find((b) => b.getAttribute('aria-checked') === 'true' && re.test(text(b)))).split(' ').pop()
-    return {
-      model: labelText(picked()),
-      sameModel: sameModel(labelText(picked()), model),
-      ratio: currentRatio(sub),
-      count: checked(/(^|\s)x\d$/),
-    }
-  }
-  const ok = (st) => st.sameModel && st.ratio === ratio && st.count === 'x1'
-  for (let attempt = 1; attempt <= 4; attempt++) {
-    if (ok(state())) break
-    if (!state().sameModel) {
-      const want = AGENT.models().find((o) => sameModel(labelText(o), model))
-      if (!want) {
-        const have = AGENT.models().map((o) => labelText(o)).join(' · ') || 'อ่านรายการรุ่นไม่ได้'
-        throw new Error(`ไม่มีรุ่น ${model} ในหน้าค่าเริ่มต้นของรูปภาพ (มี: ${have})`)
-      }
-      realClick(want)
-      await sleep(900)
-    }
-    if (!ratioRadio(AGENT.sub(), ratio) && !ratioTrigger(AGENT.sub())) throw new Error(`ไม่พบตัวเลือก ${ratio} ในหน้าค่าเริ่มต้นของรูปภาพของ Agent`)
-    await setRatio(AGENT.sub, ratio)
-    for (const label of ['x1']) {
-      const btn = AGENT.radios(AGENT.sub()).find((b) => text(b).split(' ').pop() === label)
-      if (!btn) throw new Error(`ไม่พบตัวเลือก ${label} ในหน้าค่าเริ่มต้นของรูปภาพของ Agent`)
-      if (btn.getAttribute('aria-checked') !== 'true') {
-        realClick(btn)
-        await sleep(700)
-      }
-    }
-    if (attempt === 4 && !ok(state())) {
-      const st = state()
-      throw new Error(`ตั้งค่าเริ่มต้นของรูปภาพใน Agent settings ไม่สำเร็จ (ตอนนี้: ${st.model || '?'} · ${st.ratio || '?'} · ${st.count || '?'}) — ตั้งเองเป็น ${model} · ${ratio} · x1 แล้วสั่งใหม่`)
-    }
-  }
-  const summary = { confirm, ...state() }
+  const summary = { confirm, ...await setAgentImageDefaults(model, ratio) }
 
   // 4) ออกจากแผง — ไม่มีปุ่ม Save แล้ว ค่าบันทึกไปตั้งแต่ตอนกด (dryRun จึงกันการบันทึกไม่ได้อีกต่อไป)
   for (let i = 0; i < 2 && (AGENT.sub() || AGENT.root()); i++) {
