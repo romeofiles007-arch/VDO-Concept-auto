@@ -108,6 +108,7 @@
 
   .facts { display: flex; gap: 8px 22px; flex-wrap: wrap; font-size: 14px; margin: 0 0 12px; }
   .facts b { font-size: 18px; }
+  .scriptEditor { display:block; width:100%; box-sizing:border-box; min-height:260px; resize:vertical; color:var(--ink); font:inherit; }
   .script { white-space: pre-wrap; background: var(--bg); border: 1px solid var(--line); border-radius: 12px; padding: 16px 18px; max-height: 440px; overflow: auto; line-height: 1.8; margin: 0; }
   audio, video { width: 100%; margin: 4px 0 12px; border-radius: 10px; }
   video { background: #000; }
@@ -185,8 +186,11 @@
           <div class="facts">
             <span>ประมาณ <b id="estMinutes"></b> นาที</span><span>เป้า <b id="targetMinutes"></b> นาที</span>
           </div>
-          <p class="warnbox" id="offTarget" hidden>ความยาวห่างจากเป้าเกิน 25% — ลองกดเขียนใหม่ หรือแก้ไฟล์เองก่อนทำเสียง</p>
-          <pre class="script" id="scriptText"></pre>
+          <p class="warnbox" id="offTarget" hidden>ความยาวห่างจากเป้าเกิน 25% — ลองกดเขียนใหม่ หรือแก้บทด้านล่างก่อนทำเสียง</p>
+          <textarea class="script scriptEditor" id="scriptText" aria-label="แก้ไขบทพากย์" rows="12" spellcheck="false"></textarea>
+          <p class="lede">พิมพ์แก้บทได้ แล้วกดบันทึกบทก่อนสร้างเสียง</p>
+          <div class="controls"><button class="primary" id="saveScriptEdits" disabled>บันทึกบท</button><button class="ghost" id="resetScriptEdits" disabled>คืนบทที่บันทึกไว้</button><button class="ghost" id="rewriteScript">เขียนบทใหม่</button></div>
+          <div class="status" id="scriptEditStatus" role="status" aria-live="polite"></div>
           <details><summary>ที่อยู่ไฟล์</summary><pre class="box" id="scriptFile"></pre></details>
           <div class="next"><button class="primary" data-goto="tts">ไปทำเสียงพากย์ →</button></div>
         </div>
@@ -296,6 +300,7 @@
 </div>
 
 <script type="module">
+  import { createScriptEditor } from "/assets/script-editor.js"
   import { initIcons, icon } from '/assets/icons.js'
   initIcons()
   const TOKEN = '__BRIDGE_TOKEN__'
@@ -314,6 +319,56 @@
   let S = null // state ล่าสุดจาก bridge
   let current = null
   let localJob = false // งาน ChatGPT ของขั้น 1-2 ที่หน้านี้กำลังรอ
+  let scriptSaving = false
+  const scriptDrafts = new Map()
+  const draftKey = (title) => 'scriptDraft:' + title
+  const scriptEditor = createScriptEditor({
+    input: $('scriptText'), saveButton: $('saveScriptEdits'), resetButton: $('resetScriptEdits'),
+    getKey: () => S?.selected?.title ?? null,
+    getSource: () => {
+      const text = S?.project?.script?.script
+      if (text === undefined) return null
+      const key = S.selected.title
+      if (!scriptDrafts.has(key)) {
+        try { const draft = localStorage.getItem(draftKey(key)); if (draft !== null) scriptDrafts.set(key, draft) } catch {}
+      }
+      return { text, draft: scriptDrafts.get(key) }
+    },
+    isBusy: () => workBusy(),
+    onDraft: (draft) => {
+      const key = S?.selected?.title
+      if (!key) return
+      if (draft === S?.project?.script?.script) scriptDrafts.delete(key)
+      else scriptDrafts.set(key, draft)
+      try {
+        if (scriptDrafts.has(key)) localStorage.setItem(draftKey(key), draft)
+        else localStorage.removeItem(draftKey(key))
+      } catch (error) { setStatus('scriptStatus', 'เก็บร่างในเบราว์เซอร์ไม่สำเร็จ: ' + error.message, 'error') }
+      render()
+    },
+    onStatus: (message, kind) => setStatus('scriptEditStatus', message, kind),
+    onSave: async ({ key, text, previous }) => {
+      const selected = { ...S.selected }
+      const topics = S.topics.map((topic) => ({ ...topic }))
+      const language = S.project.script.language ?? S.language
+      const targetMinutes = S.project.script.target ?? S.targetMinutes
+      scriptSaving = true
+      render()
+      try {
+        const result = await api('/api/script/edit', { topics, n: selected.n, script: text, manual: true, expectedScript: previous, language, targetMinutes }).catch((error) => {
+          if (error.status === 404) throw new Error('โปรแกรมในเครื่องยังเป็นรุ่นเก่า — ปิดแล้วเปิดโปรแกรมใหม่ จากนั้นกดบันทึกอีกครั้ง ร่างที่แก้ยังอยู่')
+          throw error
+        })
+        const saved = result.script ?? text.trim()
+        scriptDrafts.delete(key)
+        try { localStorage.removeItem(draftKey(key)) } catch {}
+        if (S?.selected?.title === key && S.project?.script) S.project.script.script = saved
+        await refresh()
+        return saved
+      } finally { scriptSaving = false; render() }
+    },
+  })
+
 
   async function api(path, body) {
     const res = await fetch(path, {
@@ -322,7 +377,7 @@
       body: body ? JSON.stringify(body) : undefined,
     })
     const data = await res.json().catch(() => ({}))
-    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`)
+    if (!res.ok) throw Object.assign(new Error(data.error || `HTTP ${res.status}`), { status: res.status })
     return data
   }
 
@@ -349,9 +404,8 @@
     return out.stale ? 'stale' : 'done'
   }
 
-  function busy() {
-    return localJob || S?.busyJob || S?.run?.status === 'running'
-  }
+  function workBusy() { return scriptSaving || localJob || S?.busyJob || S?.run?.status === 'running' }
+  function busy() { return workBusy() || scriptEditor.dirty() }
 
   function renderNav() {
     const nav = $('nav')
@@ -536,6 +590,7 @@
 
   /** ปุ่มไหนกดได้ — ต้องมีผลของขั้นก่อนหน้า และไม่มีงานอื่นวิ่งอยู่ */
   function renderLocks() {
+    scriptEditor.render()
     const p = S.project
     const su = S.setup
     const running = S.run?.status === 'running'
@@ -550,7 +605,8 @@
     for (const b of $$('[data-stop]')) b.hidden = !(running && b.closest('section').dataset.step === (S.run.step === 'setupTts' ? 'tts' : S.run.step))
     $('setupTts').disabled = busy() || !su.python
     $('askTopics').disabled = busy() || !S.chatgptConnected
-    $('askScript').disabled = busy() || !S.chatgptConnected || !S.selected
+    $('askScript').disabled = workBusy() || !S.chatgptConnected || !S.selected
+    $('rewriteScript').disabled = workBusy() || !S.chatgptConnected || !S.selected
     for (const el of $$('#titleLang button, #voLang button, #minutes, .topic, #voiceFile, #bgmFile, #bgmRemove, #saveRefText')) el.disabled = busy()
 
     // บอกเหตุผลที่กดไม่ได้ ใต้ปุ่ม
@@ -655,22 +711,38 @@
     $('scriptTopic').textContent = S.selected ? `หัวข้อ: ${S.selected.title}` : 'เลือกหัวข้อในขั้นที่ 1 ก่อน'
     $('scriptResult').hidden = !s
     $('askScript').textContent = s ? 'เขียนบทใหม่' : 'เขียนบทพากย์'
+    scriptEditor.render()
     if (!s) return
     $('estMinutes').textContent = s.minutes.toFixed(1)
     $('targetMinutes').textContent = s.target
     $('offTarget').hidden = !s.offTarget
-    $('scriptText').textContent = s.script
+
     $('scriptFile').textContent = s.file
   }
 
-  $('askScript').addEventListener('click', async () => {
+  async function writeScript() {
+    if (workBusy() || !S?.selected) return
+    const key = S.selected.title
+    const initialDraft = scriptDrafts.get(key)
+    setStatus('scriptEditStatus', 'กำลังเขียนบทใหม่ — บทเดิมยังอยู่จนกว่าจะเขียนสำเร็จ', 'busy')
     const job = await runChat({
       start: '/api/script', poll: '/api/script',
       body: { language: segValue('voLang'), minutes: Number($('minutes').value) },
       statusId: 'scriptStatus', rawId: 'scriptRaw', cancelId: 'cancelScript', runningText: 'ChatGPT กำลังเขียนบทพากย์ (บทยาว ใช้เวลาหลายนาที)',
     })
-    if (job) setStatus('scriptStatus', 'เขียนบทเสร็จ บันทึกไฟล์แล้ว', 'ok')
-  })
+    if (job) {
+      if (S?.selected?.title === key && scriptDrafts.get(key) === initialDraft) {
+        scriptDrafts.delete(key)
+        try { localStorage.removeItem(draftKey(key)) } catch {}
+        scriptEditor.reload()
+      }
+      setStatus('scriptStatus', 'เขียนบทเสร็จ บันทึกไฟล์แล้ว', 'ok')
+      setStatus('scriptEditStatus', 'เขียนบทใหม่แล้ว — แก้ต่อหรือกดบันทึกบทได้เลย', 'ok')
+    } else setStatus('scriptEditStatus', 'เขียนบทใหม่ไม่สำเร็จ — ร่างเดิมยังอยู่', 'error')
+    render()
+  }
+  $('askScript').addEventListener('click', writeScript)
+  $('rewriteScript').addEventListener('click', writeScript)
 
   // ── ขั้นที่รันสคริปต์ ──
   $$('[data-run]').forEach((b) => b.addEventListener('click', () => startRun(b.dataset.run)))

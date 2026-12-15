@@ -1,3 +1,4 @@
+import { createScriptEditor } from './script-editor.js'
 /**
  * แผงข้างของ Chrome — สั่ง ChatGPT ตรงๆ จากแผงนี้ ไม่ต้องติดตั้งหรือเปิดโปรแกรมอะไรเพิ่ม
  *
@@ -23,6 +24,7 @@ const WORDS_PER_MINUTE = 150
 // ค่าเริ่มต้นคลิป 1 นาที — เดิม 10 นาที ลูกค้าใหม่ได้บทยาว ~300 ประโยคตั้งแต่คลิปแรก (ช้าและใช้ ChatGPT หนัก)
 const S = { topics: [], selected: null, script: null, titleLanguage: 'en', language: 'th', minutes: 1, emotion: 'calm', speed: 1 }
 let busy = false
+let scriptSaving = false
 // อัปเดตจาก GitHub — ประกาศไว้บนสุด เพราะ render() เรียก renderUpdate() ได้ตั้งแต่ก่อนถึงส่วนอัปเดตท้ายไฟล์
 let gitUpdate = null
 let updateApplied = null // { count } อัปเดตสำเร็จรอบนี้ — ค้างข้อความไว้จนแผงโหลดใหม่
@@ -236,7 +238,11 @@ async function selectTopic(t) {
 }
 
 // ── 2 บทพากย์ ──
-$('askScript').addEventListener('click', async () => {
+async function writeScript() {
+  if (busy || workBusy() || !S.selected) return
+  const originalScript = S.script
+  const startingDraft = originalScript?.draft
+  setStatus('scriptEditStatus', 'กำลังเขียนบทใหม่ — บทเดิมยังอยู่จนกว่าจะเขียนสำเร็จ', 'busy')
   $('scriptRawBox').hidden = true
   S.minutes = readLength('minutes', 60)
   const opts = { language: S.language, targetMinutes: S.minutes, wordsPerMinute: WORDS_PER_MINUTE, engage: clip?.engage !== 'off' }
@@ -248,24 +254,32 @@ $('askScript').addEventListener('click', async () => {
     if (!script) {
       $('scriptRaw').textContent = text.slice(0, 3000)
       $('scriptRawBox').hidden = false
+      setStatus('scriptEditStatus', 'ไม่ได้รับบทใหม่ — บทเดิมยังอยู่', 'error')
       return setStatus('scriptStatus', 'ChatGPT ไม่ได้ส่งบทกลับมา', 'error')
     }
-    S.script = { text: script, language: S.language, minutes: S.minutes, readings: parseReadingsBlock(text).readings }
+    const retainedDraft = S.script === originalScript && S.script?.draft !== startingDraft ? S.script?.draft : undefined
+    S.script = { text: script, language: S.language, minutes: S.minutes, readings: parseReadingsBlock(text).readings, generated: true }
+    if (retainedDraft !== undefined) S.script.draft = retainedDraft
+    scriptEditor.reload()
+    setStatus('scriptEditStatus', retainedDraft !== undefined ? 'เขียนบทใหม่แล้ว — เก็บร่างที่คุณแก้ระหว่างรอไว้ให้ด้วย' : 'เขียนบทใหม่แล้ว — แก้ต่อหรือกดบันทึกบทได้เลย', 'ok')
     await save()
     setStatus('scriptStatus', 'เขียนบทเสร็จแล้ว', 'ok')
   } catch (err) {
     failStatus('scriptStatus', err)
+    setStatus('scriptEditStatus', 'เขียนบทใหม่ไม่สำเร็จ — บทเดิมยังอยู่: ' + err.message, 'error')
   }
   render()
-})
+}
+$('askScript').addEventListener('click', writeScript)
+$('rewriteScript').addEventListener('click', writeScript)
 
 $('copyScript').addEventListener('click', async () => {
-  await navigator.clipboard.writeText(S.script.text)
+  await navigator.clipboard.writeText(scriptEditor.text())
   setStatus('scriptStatus', 'คัดลอกแล้ว', 'ok')
 })
 
 $('downloadScript').addEventListener('click', () => {
-  const url = URL.createObjectURL(new Blob([S.script.text], { type: 'text/plain;charset=utf-8' }))
+  const url = URL.createObjectURL(new Blob([scriptEditor.text()], { type: 'text/plain;charset=utf-8' }))
   const a = Object.assign(document.createElement('a'), { href: url, download: `script_${slugify(S.selected.title)}.txt` })
   a.click()
   setTimeout(() => URL.revokeObjectURL(url), 5000)
@@ -280,25 +294,70 @@ async function api(app, path, body) {
   })
   const data = await res.json().catch(() => ({}))
   // แนบคำตอบไว้กับ error — ให้ผู้เรียกแยกเคสได้ (เช่น alreadyDone = หัวข้อนี้ทำเสร็จแล้ว)
-  if (!res.ok) throw Object.assign(new Error(data.error ?? `โปรแกรมในเครื่องตอบ ${res.status}`), { data })
+  if (!res.ok) throw Object.assign(new Error(data.error ?? `โปรแกรมในเครื่องตอบ ${res.status}`), { data, status: res.status })
   return data
 }
 
 /** เปิดโปรแกรมในเครื่อง แล้วส่งหัวข้อและบทที่ทำในแผงนี้ไปเป็นไฟล์ในโฟลเดอร์โปรเจกต์ */
 async function connectApp() {
+  if (scriptEditor.dirty()) throw new Error('มีบทที่แก้ยังไม่ได้บันทึก — กดบันทึกบทก่อนทำขั้นต่อไป')
+  const source = S.script
   const app = await chrome.runtime.sendMessage({ type: 'ENSURE_APP' })
   if (!app?.ok) throw new Error(app?.error ?? 'เปิดโปรแกรมไม่สำเร็จ')
   await api(app, '/api/import', {
     topics: S.topics, n: S.selected.n, script: S.script.text, readings: S.script.readings ?? {}, language: S.script.language, targetMinutes: S.script.minutes,
   })
+  if (S.script === source && source.generated) { source.generated = false; await save() }
   return app
 }
+
+const scriptEditor = createScriptEditor({
+  input: $('scriptText'), saveButton: $('saveScriptEdits'), resetButton: $('resetScriptEdits'),
+  getSource: () => S.script, getKey: () => S.selected?.title ?? null,
+  isBusy: () => busy || workBusy(),
+  onDraft: (draft) => {
+    if (!S.script) return
+    if (draft === S.script.text) delete S.script.draft
+    else S.script.draft = draft
+    save().catch((error) => setStatus('scriptStatus', error.message, 'error'))
+    render()
+  },
+  onStatus: (message, kind) => setStatus('scriptEditStatus', message, kind),
+  onSave: async ({ key, text, previous }) => {
+    const source = S.script
+    const selected = S.selected
+    const topics = S.topics.map((topic) => ({ ...topic }))
+    if (!source || selected?.title !== key) throw new Error('หัวข้อเปลี่ยนแล้ว — เลือกบทที่จะบันทึกอีกครั้ง')
+    scriptSaving = true
+    render()
+    try {
+      const app = await localApp()
+      const result = await api(app, '/api/script/edit', {
+        topics, n: selected.n, script: text, manual: true,
+        expectedScript: source.generated ? null : previous,
+        readings: source.readings ?? {}, language: source.language ?? S.language,
+        targetMinutes: source.minutes ?? S.minutes,
+      }).catch((error) => {
+        if (error.status === 404) throw new Error('โปรแกรมในเครื่องยังเป็นรุ่นเก่า — ปิดแล้วเปิดโปรแกรมใหม่ จากนั้นกดบันทึกอีกครั้ง ร่างที่แก้ยังอยู่')
+        throw error
+      })
+      const saved = result.script ?? text.trim()
+      if (S.script === source && S.selected?.title === key) {
+        S.script = { ...source, text: saved, generated: false }
+        delete S.script.draft
+        await save()
+      }
+      return saved
+    } finally { scriptSaving = false; render() }
+  },
+})
 
 // ── 3 เสียงพากย์ด้วยเสียงของเรา ──
 let voiceRunning = false
 
 /** งานในเครื่อง (สร้างเสียง/เทรน) ใช้การ์ดจอเต็ม และ bridge รันได้ทีละงาน */
-const localBusy = () => voiceRunning || shotsRunning || flowRunning || clipsRunning || renderRunning || autoRunning
+const workBusy = () => voiceRunning || shotsRunning || flowRunning || clipsRunning || renderRunning || autoRunning || scriptSaving
+const localBusy = () => workBusy() || scriptEditor.dirty()
 let voiceTimer = null
 
 function showVoiceLog(lines) {
@@ -3437,17 +3496,19 @@ function render() {
   showLength('minutes', 'minutesUnit', 60)
   $('minutes').disabled = busy
   $('minutesUnit').disabled = busy
-  $('askScript').disabled = busy || localBusy() || !S.selected
+  $('askScript').disabled = busy || workBusy() || !S.selected
+  $('rewriteScript').disabled = busy || workBusy() || !S.selected
   setIconLabel($('askScript'), 'script', S.script ? 'เริ่มเขียนบทใหม่' : 'เริ่มเขียนบทพากย์')
 
   const sc = S.script
+  scriptEditor.render()
   $('scriptResult').hidden = !sc
   if (sc) {
-    const est = estimateMinutes(sc.text, WORDS_PER_MINUTE)
+    const est = estimateMinutes(scriptEditor.text(), WORDS_PER_MINUTE)
     $('estMinutes').textContent = lengthLabel(est)
     $('target').textContent = lengthLabel(sc.minutes)
     $('offTarget').hidden = Math.abs(est - sc.minutes) <= sc.minutes * 0.25
-    $('scriptText').textContent = sc.text
+
   }
 
   // เสียงสร้างจากบทล่าสุด — ระหว่างสร้างห้ามเขียนบทใหม่ ส่วนเขียนบทอยู่ก็ห้ามเริ่มสร้างเสียง

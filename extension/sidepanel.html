@@ -100,6 +100,7 @@
   .title { font-weight: 600; }
   .facts { font-size: 13px; margin-bottom: 8px; }
   .warn { color: var(--warn); font-size: 13px; margin: 0 0 8px; }
+  .scriptEditor { display:block; width:100%; box-sizing:border-box; min-height:260px; resize:vertical; color:var(--ink); font:inherit; }
   .script { white-space: pre-wrap; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 12px; max-height: 50vh; overflow: auto; line-height: 1.75; margin: 0 0 10px; font-size: 14px; }
   details { font-size: 13px; margin-top: 6px; }
   details pre { white-space: pre-wrap; max-height: 200px; overflow: auto; }
@@ -634,8 +635,13 @@
     <div id="scriptResult" hidden>
       <div class="facts">ประมาณ <b id="estMinutes"></b> (เป้า <span id="target"></span>)</div>
       <p class="warn" id="offTarget" hidden>ความยาวห่างจากเป้าเกิน 25% — ลองกดเขียนใหม่</p>
-      <pre class="script" id="scriptText"></pre>
+      <textarea class="script scriptEditor" id="scriptText" aria-label="แก้ไขบทพากย์" rows="12" spellcheck="false"></textarea>
+      <p class="hint">พิมพ์แก้บทได้ แล้วกดบันทึกบทก่อนสร้างเสียง</p>
+      <div class="status" id="scriptEditStatus" role="status" aria-live="polite"></div>
       <div class="controls">
+        <button class="primary" id="saveScriptEdits" type="button" disabled>บันทึกบท</button>
+        <button class="ghost" id="resetScriptEdits" type="button" disabled>คืนบทที่บันทึกไว้</button>
+        <button class="ghost" id="rewriteScript" type="button">เขียนบทใหม่</button>
         <button class="ghost" id="copyScript">คัดลอก</button>
         <button class="ghost" id="downloadScript">ดาวน์โหลด .txt</button>
       </div>

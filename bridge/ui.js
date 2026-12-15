@@ -55,6 +55,7 @@ const PAGE = join(ROOT, 'ui', 'index.html')
 const UI_ASSETS = {
   '/assets/icons.css': ['icons.css', 'text/css; charset=utf-8'],
   '/assets/icons.js': ['icons.js', 'text/javascript; charset=utf-8'],
+  '/assets/script-editor.js': ['script-editor.js', 'text/javascript; charset=utf-8'],
   '/assets/cartoon-auto.svg': ['icons/cartoon-auto.svg', 'image/svg+xml'],
 }
 
@@ -355,27 +356,36 @@ export function createUi({ jobs, enqueue, lastPoll, token, port, json, readBody,
       }
 
       // หัวข้อ + บทที่ทำในแผงข้างของ extension → เป็นไฟล์ชุดเดียวกับที่ขั้น 1-2 ของหน้านี้เขียน
-      if (req.method === 'POST' && path === '/api/import') {
-        const { topics, n, script, language, targetMinutes, readings } = await readBody(req)
+      if (req.method === 'POST' && (path === '/api/import' || path === '/api/script/edit')) {
+        const { topics, n, script, language, targetMinutes, readings, manual: requestedManual = false, expectedScript } = await readBody(req)
+        const manual = path === '/api/script/edit' || requestedManual === true
         const topic = (topics ?? []).find((t) => t.n === Number(n))
         if (!topic || !String(script ?? '').trim()) return json(res, 400, { error: 'ต้องมีหัวข้อที่เลือกและบทพากย์' }), true
         if (!['th', 'en', 'zh'].includes(language)) return json(res, 400, { error: 'ภาษาต้องเป็น th, en หรือ zh' }), true
+        const config = loadConfig()
+        config.script.language = language
+        config.script.targetMinutes = Number(targetMinutes) || config.script.targetMinutes
+        const existing = loadScript(config, topic.title)
+        const incoming = String(script).replace(/\r\n/g, '\n').trim()
+        if (manual && (runner.snapshot()?.status === 'running' || production.active() || [...jobs.values()].some((job) => ['queued', 'running'].includes(job.status)))) return json(res, 409, { error: 'มีงานกำลังทำอยู่ — หยุดงานหรือรอให้เสร็จก่อนบันทึกบท' }), true
+        if (manual && typeof expectedScript === 'string' && existing && existing.script.trim() !== expectedScript.trim() && existing.script.trim() !== incoming) return json(res, 409, { error: 'บทในโปรเจกต์เปลี่ยนจากอีกหน้าต่างแล้ว — เปิดโปรเจกต์ใหม่ก่อนบันทึก ร่างที่แก้ยังอยู่' }), true
         const cleanTopics = topics.map((t) => ({ n: Number(t.n), title: String(t.title) }))
         mkdirSync(join(ROOT, 'projects'), { recursive: true })
         writeFileSync(TOPICS_FILE, JSON.stringify(cleanTopics, null, 2))
         writeFileSync(SELECTED_FILE, JSON.stringify({ n: topic.n, title: topic.title, selectedAt: new Date().toISOString() }, null, 2))
-        const config = loadConfig()
-        config.script.language = language
-        config.script.targetMinutes = Number(targetMinutes) || config.script.targetMinutes
         // บทเดิมไม่เปลี่ยน → ไม่เขียนทับ ไม่งั้นเสียง/ภาพที่ทำไว้แล้วจะถูกนับว่าเก่ากว่าบท
-        const existing = loadScript(config, topic.title)
-        if (existing && existing.script.trim() === cleanScript(String(script)).trim()) {
+        if (existing && (existing.script.trim() === incoming || (!manual && existing.script.trim() === cleanScript(String(script)).trim()))) {
           saveProjectReadings(existing.slug, readings)
-          return json(res, 200, { slug: existing.slug }), true
+          if (manual) {
+            const metaFile = join(ROOT, 'projects', existing.slug, '01_script', 'meta.json')
+            const meta = existsSync(metaFile) ? JSON.parse(readFileSync(metaFile, 'utf8')) : {}
+            if (!meta.manual) writeFileSync(metaFile, JSON.stringify({ ...meta, manual: true }, null, 2))
+          }
+          return json(res, 200, { slug: existing.slug, script: existing.script }), true
         }
-        const saved = saveScript(config, topic.title, String(script))
+        const saved = saveScript(config, topic.title, String(script), { manual: !!manual })
         saveProjectReadings(saved.slug, readings)
-        return json(res, 200, { slug: saved.slug }), true
+        return json(res, 200, { slug: saved.slug, script: saved.script }), true
       }
 
       // ── project เก่าในโฟลเดอร์ projects/ ──
