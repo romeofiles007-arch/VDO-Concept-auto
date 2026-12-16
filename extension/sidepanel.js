@@ -1,4 +1,4 @@
-import { CUSTOM_GENRE_LABEL, bindCustomGenre } from './custom-category.js'
+import { CUSTOM_GENRE_LABEL, bindCustomGenre, bindGenreSelectors } from './custom-category.js'
 import { createAiInstructions, applyAiInstructions } from './ai-instructions.js'
 import { createScriptEditor } from './script-editor.js'
 /**
@@ -46,6 +46,7 @@ async function load() {
 const save = () => chrome.storage.local.set({ panel: S })
 const aiNotes = createAiInstructions({
   input: $('aiInstructions'), saveButton: $('saveAiInstructions'), clearButton: $('clearAiInstructions'),
+  mirrors: [{ input: $('manualAiInstructions'), saveButton: $('manualSaveAiInstructions'), clearButton: $('manualClearAiInstructions'), onStatus: (text, kind) => setStatus('manualAiInstructionsStatus', text, kind) }],
   read: async () => api(await localApp(), '/api/ai-instructions'),
   write: async (text) => api(await localApp(), '/api/ai-instructions', { text }),
   cache: ({ text, pending }) => { S.aiInstructions = text; S.aiInstructionsPending = pending; save().catch(() => {}) },
@@ -1737,9 +1738,7 @@ function renderTopicMode() {
   }
   $('topicSuggestBox').hidden = mode !== 'suggest'
   $('genreBox').hidden = mode === 'manual'
-  $('topicGenre').disabled = busy || localBusy()
-  $('topicGenre').value = S.genre ?? 'mix'
-  customGenre.render()
+  genreSelectors.render(S.genre ?? 'mix', busy || localBusy())
   $('topicAutoHint').hidden = mode !== 'auto'
   $('autoTitleBox').hidden = mode === 'auto' && !autoRunning
   $('suggestTopics').disabled = busy || localBusy()
@@ -1784,12 +1783,13 @@ for (const g of ['mix', ...GENRES, 'custom']) {
   $('topicGenre').append(Object.assign(document.createElement('option'), { value: g, textContent: g === 'custom' ? CUSTOM_GENRE_LABEL : g === 'mix' ? '🎲 สุ่มหลากหลายแนว (แนะนำ)' : g }))
 }
 const customGenre = bindCustomGenre({ select: $('topicGenre'), hint: $('customGenreHint'), input: $('aiInstructions'), box: $('aiInstructionsBox'), notesHint: $('aiInstructionsHint'), notesLabel: $('aiInstructionsLabel') })
-$('topicGenre').addEventListener('change', async () => {
-  S.genre = $('topicGenre').value
+const manualCustomGenre = bindCustomGenre({ select: $('manualTopicGenre'), hint: $('manualCustomGenreHint'), input: $('manualAiInstructions'), box: $('manualAiInstructionsBox'), notesHint: $('manualAiInstructionsHint'), notesLabel: $('manualAiInstructionsLabel') })
+const genreSelectors = bindGenreSelectors({ source: $('topicGenre'), manual: $('manualTopicGenre'), onRender: () => { customGenre.render(); manualCustomGenre.render() }, onChange: async (value) => {
+  S.genre = value
   await save()
   // ตั้งเวลาผลิตที่เดินอยู่อ่านแนวจาก config ของโปรแกรมในเครื่อง — ส่งไปทันที ไม่ต้องรอกดเริ่มผลิตใหม่
   saveClipSettings({ genre: S.genre })
-})
+} })
 
 $('autoTopicMode').addEventListener('click', async (e) => {
   const b = e.target.closest('button')

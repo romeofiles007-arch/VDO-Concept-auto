@@ -612,6 +612,17 @@
   <section class="step agentSetting" id="topicSection" data-agent="chatgpt" data-agent-label="ChatGPT" aria-label="ขั้นที่ 1 หัวข้อ">
     <h2 data-agent-label="เต่า · ChatGPT"><span class="stepNo" aria-hidden="true">1</span>หัวข้อ</h2>
     <p class="lede">สั่ง ChatGPT คิดหัวข้อ viral 5 ข้อตาม Blueprint แล้วคลิกเลือก</p>
+    <label class="pick" for="manualTopicGenre">หมวดเนื้อหา
+      <select id="manualTopicGenre" aria-label="หมวดคลิปสำหรับทำทีละขั้น"></select>
+    </label>
+    <p class="hint" id="manualCustomGenreHint">กรอกคำแนะนำเพิ่มเติมให้ AI ได้ทุกหมวด</p>
+    <div class="aiNotes" id="manualAiInstructionsBox" role="group" aria-labelledby="manualAiInstructionsLabel">
+      <label id="manualAiInstructionsLabel" for="manualAiInstructions">คำแนะนำเพิ่มเติมที่ AI ต้องทำตาม</label>
+      <textarea id="manualAiInstructions" rows="4" maxlength="6000" spellcheck="false" placeholder="เช่น หมวดวิทยาศาสตร์สัตว์เลี้ยง อธิบายเรื่องแมวด้วยภาษาพูดเข้าใจง่าย"></textarea>
+      <p class="hint" id="manualAiInstructionsHint">ใช้กับ AI เลือกหัวข้อ เขียนบท และกำกับภาพ · บันทึกไว้ใช้ครั้งต่อไปได้</p>
+      <div class="controls"><button class="ghost" id="manualSaveAiInstructions" type="button">บันทึกไว้ใช้ครั้งต่อไป</button><button class="ghost" id="manualClearAiInstructions" type="button">ล้างคำแนะนำ</button></div>
+      <div class="status" id="manualAiInstructionsStatus" role="status" aria-live="polite"></div>
+    </div>
     <div class="controls">
       <div class="seg" id="titleLang" role="group" aria-label="ภาษาชื่อหัวข้อ">
         <button type="button" data-value="en">ชื่ออังกฤษ</button>

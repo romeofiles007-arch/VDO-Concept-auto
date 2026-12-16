@@ -33,13 +33,28 @@ export function customScriptPrompt({ title, aiInstructions, languageName, length
 export function bindCustomGenre({ select, hint, input, box, notesHint, notesLabel }) {
   function render() {
     const custom = select.value === 'custom'
-    hint.textContent = custom ? 'ระบุหมวดและรายละเอียดที่ต้องการในช่องคำแนะนำเพิ่มเติมด้านล่าง แล้วกดบันทึกหรือสร้างอัตโนมัติ' : 'กรอกคำแนะนำเพิ่มเติมให้ AI ได้ทุกหมวด แม้ไม่ได้เลือกกำหนดหมวดหมู่เอง'
+    hint.textContent = custom ? 'ระบุหมวดและรายละเอียดที่ต้องการในช่องคำแนะนำเพิ่มเติมด้านล่าง แล้วกดบันทึกหรือเริ่มสร้างงาน' : 'กรอกคำแนะนำเพิ่มเติมให้ AI ได้ทุกหมวด แม้ไม่ได้เลือกกำหนดหมวดหมู่เอง'
     notesHint.textContent = custom ? 'ระบุหมวดที่ต้องการ เช่น ความรู้สุขภาพสัตว์เลี้ยง เล่าเข้าใจง่าย · บันทึกไว้ใช้ครั้งต่อไปได้' : 'ใช้กับ AI เลือกหัวข้อ เขียนบท และกำกับภาพ · กรอกได้ทุกหมวดและบันทึกไว้ใช้ครั้งต่อไป'
     notesLabel.textContent = custom ? 'คำแนะนำเพิ่มเติมที่ AI ต้องทำตาม · ระบุหมวดของคุณที่นี่' : 'คำแนะนำเพิ่มเติมที่ AI ต้องทำตาม'
     return custom
   }
   select.addEventListener('change', () => {
     if (render()) { box.scrollIntoView({ behavior: 'smooth', block: 'center' }); input.focus({ preventScroll: true }) }
+  })
+  return { render }
+}
+
+/** Manual and automatic controls edit the same persisted category. */
+export function bindGenreSelectors({ source, manual, onChange, onRender }) {
+  for (const option of source.options) manual.append(option.cloneNode(true))
+  function render(value, disabled) {
+    for (const select of [source, manual]) { select.value = value; select.disabled = disabled }
+    onRender()
+  }
+  for (const select of [source, manual]) select.addEventListener('change', async () => {
+    const value = select.value
+    render(value, select.disabled)
+    await onChange(value)
   })
   return { render }
 }

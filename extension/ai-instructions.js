@@ -17,26 +17,34 @@ export function applyAiInstructions(prompt, value, task = 'งานนี้') 
   const clean = String(prompt).replace(/\n\n\[CARTOON_USER_INSTRUCTIONS\][\s\S]*?\[\/CARTOON_USER_INSTRUCTIONS\]/g, '')
   return clean + aiInstructionsRule(value, task)
 }
-export function createAiInstructions({ input, saveButton, clearButton, read, write, cache, onStatus }) {
+export function createAiInstructions({ input, saveButton, clearButton, read, write, cache, onStatus, mirrors = [] }) {
   let revision = 0, pending = false, ready = false, saved = '', loading = null, writing = null
+  const views = [{ input, saveButton, clearButton, onStatus }, ...mirrors]
+  function status(text, kind) { for (const view of views) view.onStatus?.(text, kind) }
+  function syncInputs() { for (const view of views) if (view.input.value !== input.value) view.input.value = input.value }
   function render() {
-    input.readOnly = !!writing
-    saveButton.disabled = !!writing
-    clearButton.disabled = !!writing
-    saveButton.textContent = writing ? 'กำลังบันทึก…' : 'บันทึกไว้ใช้ครั้งต่อไป'
+    syncInputs()
+    for (const view of views) {
+      view.input.readOnly = !!writing
+      view.saveButton.disabled = !!writing
+      view.clearButton.disabled = !!writing
+      view.saveButton.textContent = writing ? 'กำลังบันทึก…' : 'บันทึกไว้ใช้ครั้งต่อไป'
+    }
   }
-  function remember() { cache({ text: input.value, pending }) }
+  function remember() { syncInputs(); cache({ text: input.value, pending }) }
   function changed() {
     revision++
     pending = true
     remember()
-    onStatus('เก็บร่างไว้แล้ว — กดบันทึก หรือกดสร้างอัตโนมัติเพื่อใช้คำแนะนำนี้')
+    status('เก็บร่างไว้แล้ว — กดบันทึก หรือเริ่มสร้างงานเพื่อใช้คำแนะนำนี้')
   }
-  input.addEventListener('input', () => { if (!writing) changed() })
+  for (const view of views) view.input.addEventListener('input', () => {
+    if (!writing) { input.value = view.input.value; changed() }
+  })
   async function load(cached) {
     if (loading) return loading
     if (ready) return saved
-    if (cached && revision === 0) { input.value = cached.text ?? ''; pending = cached.pending === true }
+    if (cached && revision === 0) { input.value = cached.text ?? ''; pending = cached.pending === true; render() }
     const at = revision, keep = pending
     loading = (async () => {
       await Promise.resolve()
@@ -47,9 +55,9 @@ export function createAiInstructions({ input, saveButton, clearButton, read, wri
         if (revision === at && !keep) input.value = saved
         if (revision === at && input.value === saved) pending = false
         remember()
-        onStatus(pending ? 'มีคำแนะนำที่ยังไม่ได้บันทึก' : saved ? 'โหลดคำแนะนำที่บันทึกไว้แล้ว' : '')
+        status(pending ? 'มีคำแนะนำที่ยังไม่ได้บันทึก' : saved ? 'โหลดคำแนะนำที่บันทึกไว้แล้ว' : '')
         return saved
-      } catch (error) { onStatus(error.message, 'error'); throw error }
+      } catch (error) { status(error.message, 'error'); throw error }
       finally { loading = null; render() }
     })()
     return loading
@@ -58,7 +66,7 @@ export function createAiInstructions({ input, saveButton, clearButton, read, wri
     if (loading) await loading.catch(() => {})
     if (writing) return writing
     if (!ready && !pending) await load()
-    if (ready && !pending) { onStatus('บันทึกไว้แล้ว — ใช้กับงานครั้งต่อ ๆ ไป', 'ok'); return saved }
+    if (ready && !pending) { status('บันทึกไว้แล้ว — ใช้กับงานครั้งต่อ ๆ ไป', 'ok'); return saved }
     const text = normalizeAiInstructions(input.value), at = revision
     writing = (async () => {
       await Promise.resolve()
@@ -68,20 +76,22 @@ export function createAiInstructions({ input, saveButton, clearButton, read, wri
         ready = true
         if (revision === at) { input.value = saved; pending = false }
         remember()
-        onStatus(pending ? 'บันทึกฉบับก่อนแล้ว — มีคำแนะนำที่แก้เพิ่ม' : 'บันทึกแล้ว — ใช้กับงานครั้งต่อ ๆ ไปจนกว่าจะแก้ไขหรือล้าง', pending ? '' : 'ok')
+        status(pending ? 'บันทึกฉบับก่อนแล้ว — มีคำแนะนำที่แก้เพิ่ม' : 'บันทึกแล้ว — ใช้กับงานครั้งต่อ ๆ ไปจนกว่าจะแก้ไขหรือล้าง', pending ? '' : 'ok')
         return saved
-      } catch (error) { onStatus('บันทึกไม่สำเร็จ ร่างยังอยู่: ' + error.message, 'error'); throw error }
+      } catch (error) { status('บันทึกไม่สำเร็จ ร่างยังอยู่: ' + error.message, 'error'); throw error }
       finally { writing = null; render() }
     })()
     render()
     return writing
   }
-  saveButton.addEventListener('click', () => flush().catch(() => {}))
-  clearButton.addEventListener('click', () => {
-    if (writing) return
-    input.value = ''
-    changed()
-    return flush().catch(() => {})
-  })
+  for (const view of views) {
+    view.saveButton.addEventListener('click', () => flush().catch(() => {}))
+    view.clearButton.addEventListener('click', () => {
+      if (writing) return
+      input.value = ''
+      changed()
+      return flush().catch(() => {})
+    })
+  }
   return { load, flush, text: () => input.value, render }
 }
