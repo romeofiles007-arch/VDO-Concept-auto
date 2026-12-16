@@ -19,14 +19,14 @@ export function blueprint(config) {
 }
 
 export function topicsPrompt(config) {
-  return shared.topicsPrompt(blueprint(config), { titleLanguage: config.script.titleLanguage, genre: config.script.genre })
+  return shared.topicsPrompt(blueprint(config), { aiInstructions: config.script.aiInstructions, titleLanguage: config.script.titleLanguage, genre: config.script.genre })
 }
 
 export const { parseScoredTopics } = shared
 
 /** หัวข้อพร้อมคะแนน — ชื่อหัวข้อใช้ภาษาเดียวกับเสียงพากย์ของคลิป */
 export function scoredTopicsPrompt(config, { avoid = [], seen = [], insights = '' } = {}) {
-  return shared.scoredTopicsPrompt(blueprint(config), { titleLanguage: config.script.language, minutes: config.script.targetMinutes, avoid, seen, genre: config.script.genre, insights })
+  return shared.scoredTopicsPrompt(blueprint(config), { aiInstructions: config.script.aiInstructions, titleLanguage: config.script.language, minutes: config.script.targetMinutes, avoid, seen, genre: config.script.genre, insights })
 }
 
 export function scriptPrompt(config, title) {
@@ -66,7 +66,7 @@ ${artBodyRule(artStyleOf(slug, config), bodyStyleRule(), hasCharacterRef())}${ar
 - Env ต้องเป็นฉากที่มีรายละเอียดตาม BACKGROUNDS ใน Style Bible (สถานที่ + ของประกอบฉาก 3–6 ชิ้น + แสง/บรรยากาศ + โทนสี) ห้ามเขียนแค่ "พื้นหลังสีเรียบ"
 ${NO_FRAME_RULE}
 ${NO_YELLOW_RULE}
-${imageLanguageRule(clipLanguage(config, slug), noTextOn(config))}`
+${imageLanguageRule(clipLanguage(config, slug), noTextOn(config))}${shared.aiInstructionsRule(config.script.aiInstructions, "กำกับภาพ")}`
 }
 
 /**
@@ -202,7 +202,7 @@ ${NO_YELLOW_FLOW}
 
 ${portrait ? fitPortrait(agentBrief) : agentBrief}
 
-ย้ำ: ${colorReminder} · ${NO_YELLOW_REMIND} · ${NO_FRAME_REMIND} · ห้ามมีป้ายชื่อ @TAG หรือชื่อตัวละครในภาพ — ${textRule}`
+ย้ำ: ${colorReminder} · ${NO_YELLOW_REMIND} · ${NO_FRAME_REMIND} · ห้ามมีป้ายชื่อ @TAG หรือชื่อตัวละครในภาพ — ${textRule}${shared.aiInstructionsRule(config.script.aiInstructions, "วาดภาพ")}`
 }
 
 /** แยก shot list ออกจาก OUTPUT 5 แล้วจับคู่กับช่อง shot ที่เราคำนวณไว้ */

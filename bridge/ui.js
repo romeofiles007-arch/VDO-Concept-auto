@@ -1,3 +1,4 @@
+import { normalizeAiInstructions } from '../extension/ai-instructions.js'
 /**
  * หน้า UI บน bridge — ทำคลิปครบทุกขั้นด้วยการกดปุ่ม ไม่ต้องพิมพ์คำสั่ง
  *
@@ -56,6 +57,7 @@ const UI_ASSETS = {
   '/assets/icons.css': ['icons.css', 'text/css; charset=utf-8'],
   '/assets/icons.js': ['icons.js', 'text/javascript; charset=utf-8'],
   '/assets/script-editor.js': ['script-editor.js', 'text/javascript; charset=utf-8'],
+  '/assets/ai-instructions.js': ['ai-instructions.js', 'text/javascript; charset=utf-8'],
   '/assets/cartoon-auto.svg': ['icons/cartoon-auto.svg', 'image/svg+xml'],
 }
 
@@ -349,6 +351,19 @@ export function createUi({ jobs, enqueue, lastPoll, token, port, json, readBody,
           }
         }
         return json(res, 200, readingsPanel()), true
+      }
+
+      if (path === '/api/ai-instructions') {
+        if (req.method === 'POST') {
+          const body = await readBody(req)
+          let text
+          try {
+            if (typeof body.text !== 'string') throw new Error('คำแนะนำ AI ต้องเป็นข้อความ')
+            text = normalizeAiInstructions(body.text)
+          } catch (error) { return json(res, 400, { error: error.message }), true }
+          updateConfig((config) => { config.script.aiInstructions = text })
+        }
+        return json(res, 200, { text: loadConfig().script.aiInstructions ?? '' }), true
       }
 
       if (req.method === 'GET' && path === '/api/state') {

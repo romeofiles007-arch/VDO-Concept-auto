@@ -1,3 +1,5 @@
+import { aiInstructionsRule } from './ai-instructions.js'
+export { aiInstructionsRule } from './ai-instructions.js'
 /**
  * prompt ของขั้นหัวข้อ + บทพากย์ — ใช้ร่วมกันทั้งแผงข้างของ extension และ pipeline/ (Node)
  * จึงต้องเป็นฟังก์ชันล้วน ไม่แตะไฟล์หรือ API ของ Chrome — ผู้เรียกเป็นคนอ่าน Blueprint มาส่งให้
@@ -126,7 +128,7 @@ function lang(code) {
   return l
 }
 
-export function topicsPrompt(blueprint, { titleLanguage = 'en', genre = 'mix' } = {}) {
+export function topicsPrompt(blueprint, { aiInstructions = '', titleLanguage = 'en', genre = 'mix' } = {}) {
   const title = lang(titleLanguage)
   return `${blueprint}
 
@@ -137,7 +139,7 @@ export function topicsPrompt(blueprint, { titleLanguage = 'en', genre = 'mix' } 
 **ชื่อหัวข้อทั้ง 5 ต้องเป็น${title.name}เท่านั้น**
 ${genreRule(genre)}
 ห้ามมีคำนำ ห้ามมีคำอธิบาย ห้ามมีอะไรปิดท้ายนอกจากตาราง
-ตอบเป็นข้อความในแชตเท่านั้น อย่าสร้างไฟล์`
+ตอบเป็นข้อความในแชตเท่านั้น อย่าสร้างไฟล์${aiInstructionsRule(aiInstructions, "เลือกหัวข้อ")}`
 }
 
 /**
@@ -158,7 +160,7 @@ const BUDDHIST_ANGLES = [
 ]
 const pickAngles = (n, genre) => [...(isBuddhist(genre) ? BUDDHIST_ANGLES : ANGLES)].sort(() => Math.random() - 0.5).slice(0, n)
 
-export function scoredTopicsPrompt(blueprint, { titleLanguage = 'th', minutes = 5, avoid = [], seen = [], genre = 'mix', insights = '' } = {}) {
+export function scoredTopicsPrompt(blueprint, { aiInstructions = '', titleLanguage = 'th', minutes = 5, avoid = [], seen = [], genre = 'mix', insights = '' } = {}) {
   const title = lang(titleLanguage)
   return `${blueprint}
 
@@ -182,7 +184,7 @@ ${insightsRule(insights, 'topics')}ให้คะแนนแต่ละหั
 | # | Video Title | Genre | Hook | Search | Visual | Score | Why |
 |---|---|---|---|---|---|---|---|
 
-ห้ามมีคำนำหรือคำอธิบายนอกตาราง ตอบเป็นข้อความในแชตเท่านั้น อย่าสร้างไฟล์`
+ห้ามมีคำนำหรือคำอธิบายนอกตาราง ตอบเป็นข้อความในแชตเท่านั้น อย่าสร้างไฟล์${aiInstructionsRule(aiInstructions, "เลือกและให้คะแนนหัวข้อ")}`
 }
 
 /** ตารางหัวข้อที่มีคะแนน → [{ n, title, genre, hook, search, visual, score, why }] เรียงคะแนนมากไปน้อย */
@@ -220,7 +222,7 @@ export function lengthLabel(minutes) {
   return sec % 60 ? `${m} นาที ${sec % 60} วินาที` : `${m} นาที`
 }
 
-export function scriptPrompt(blueprint, title, { language = 'th', targetMinutes = 10, wordsPerMinute = 150, engage = true, insights = '' } = {}) {
+export function scriptPrompt(blueprint, title, { aiInstructions = '', language = 'th', targetMinutes = 10, wordsPerMinute = 150, engage = true, insights = '' } = {}) {
   const words = Math.round(targetMinutes * wordsPerMinute)
   const vo = lang(language)
   return `${blueprint}
@@ -242,7 +244,7 @@ ${insightsRule(insights, 'script')}ข้อกำหนดของ output — 
 - 1 บรรทัด = 1 ช่วงลมหายใจ (ประโยคสั้น 6-14 คำ)
 - ใช้ ... แทนช่วงพักสั้น, เว้นบรรทัดว่างแทนการขึ้นบทใหม่
 - ห้ามใส่ [pause] marker ใดๆ
-- ${vo.person}${engage ? `\n${engageRule(language)}` : ''}${language === 'th' ? `\n${READINGS_RULE}` : ''}`
+- ${vo.person}${engage ? `\n${engageRule(language)}` : ''}${language === 'th' ? `\n${READINGS_RULE}` : ''}${aiInstructionsRule(aiInstructions, "เขียนบท")}`
 }
 
 /** พากย์จีน (zh) */

@@ -1,3 +1,4 @@
+import { createAiInstructions, applyAiInstructions } from './ai-instructions.js'
 import { createScriptEditor } from './script-editor.js'
 /**
  * แผงข้างของ Chrome — สั่ง ChatGPT ตรงๆ จากแผงนี้ ไม่ต้องติดตั้งหรือเปิดโปรแกรมอะไรเพิ่ม
@@ -42,6 +43,14 @@ async function load() {
   }
 }
 const save = () => chrome.storage.local.set({ panel: S })
+const aiNotes = createAiInstructions({
+  input: $('aiInstructions'), saveButton: $('saveAiInstructions'), clearButton: $('clearAiInstructions'),
+  read: async () => api(await localApp(), '/api/ai-instructions'),
+  write: async (text) => api(await localApp(), '/api/ai-instructions', { text }),
+  cache: ({ text, pending }) => { S.aiInstructions = text; S.aiInstructionsPending = pending; save().catch(() => {}) },
+  onStatus: (text, kind) => setStatus('aiInstructionsStatus', text, kind),
+})
+
 
 // ── ความยาวคลิป: เก็บเป็นนาทีเสมอ (S.minutes) · ช่องแสดงเป็นวินาทีหรือนาทีตาม S.lengthUnit ──
 const MIN_MINUTES = 0.5 // 30 วินาที — สั้นกว่านี้ ChatGPT เขียนบทยาวเกินเป้าบ่อย
@@ -123,6 +132,7 @@ async function freshChatTab() {
 }
 
 async function askChatGPT(prompt, attachments) {
+  prompt = applyAiInstructions(prompt, await aiNotes.flush())
   // บอก background ให้พักงาน ChatGPT จาก bridge ระหว่างนี้ (หมดอายุเองใน 20 นาทีกันค้าง)
   await chrome.storage.session.set({ chatAskUntil: Date.now() + 20 * 60_000 })
   try {
@@ -287,6 +297,7 @@ $('downloadScript').addEventListener('click', () => {
 
 // ── โปรแกรมในเครื่อง (bridge) ──
 async function api(app, path, body) {
+  if (body && ['/api/autopilot', '/api/autopilot/from-script', '/api/topics', '/api/script', '/api/shotlist/start'].includes(path)) await aiNotes.flush()
   const res = await fetch(`${app.url}${path.slice(1)}`, {
     method: body ? 'POST' : 'GET',
     headers: { 'content-type': 'application/json', 'x-bridge-token': app.token },
@@ -1549,7 +1560,7 @@ $('newAuto').addEventListener('click', async () => {
 // · เพจ/ช่อง/Drive/key (อยู่ฝั่งโปรแกรมในเครื่อง /api/reset ไม่แตะ) — เดิม reload ทั้ง extension
 // ตัวช่วยในแท็บ ChatGPT/Flow หลุด ต้องรีเฟรชแท็บก่อนใช้ต่อ · ตอนนี้แค่ปิดแผง ไม่ reload
 // เก็บไว้: ค่าที่ตั้ง (ภาษา ความยาว แนวคลิป เสียง) — ล้างค่าพวกนี้ทำให้ได้คลิปไม่ตรงที่ตั้งใจ เหมือนเคสลายเส้น
-const PANEL_SETTINGS = ['language', 'titleLanguage', 'minutes', 'lengthUnit', 'genre', 'emotion', 'speed', 'autoTopicMode', 'topicModeDefaultV']
+const PANEL_SETTINGS = ['aiInstructions', 'aiInstructionsPending', 'language', 'titleLanguage', 'minutes', 'lengthUnit', 'genre', 'emotion', 'speed', 'autoTopicMode', 'topicModeDefaultV']
 // ล้างเฉพาะงานค้างที่รู้จัก (ไม่ล้างแบบ "ทุกอย่างยกเว้น…" — ค่าการเชื่อมต่อที่เพิ่มทีหลังจะได้ไม่หายไปด้วย)
 const RESET_LOCAL = [SHOWN_DONE_KEY, 'notifiedAutopilot', 'status', 'statusAt']
 const RESET_SESSION = ['chatAskUntil'] // ล็อก "แผงกำลังถาม ChatGPT" — ค้างไว้ ChatGPT จะไม่รับงานจากโปรแกรม 20 นาที
@@ -3685,6 +3696,7 @@ $('applyUpdate').addEventListener('click', async () => {
 })
 
 await load()
+aiNotes.load({ text: S.aiInstructions ?? '', pending: S.aiInstructionsPending === true }).catch(() => {})
 render()
 // กล่อง "คำที่อ่านผิดบ่อย" ในหัวข้อเสียงพากย์ (extension/readings_panel.js)
 initReadingsPanel({ api, localApp })

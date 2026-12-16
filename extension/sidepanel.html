@@ -100,6 +100,10 @@
   .title { font-weight: 600; }
   .facts { font-size: 13px; margin-bottom: 8px; }
   .warn { color: var(--warn); font-size: 13px; margin: 0 0 8px; }
+  .aiNotes { border:1px solid var(--line); border-radius:12px; padding:12px; margin:12px 0; background:rgba(255,255,255,.18); }
+  .aiNotes label { display:block; font-weight:650; margin-bottom:7px; }
+  .aiNotes textarea { display:block; box-sizing:border-box; width:100%; min-height:100px; padding:10px; border:1px solid var(--line); border-radius:8px; background:var(--bg); color:var(--ink); font:inherit; line-height:1.6; resize:vertical; }
+  .aiNotes .hint { margin:7px 0; }
   .scriptEditor { display:block; width:100%; box-sizing:border-box; min-height:260px; resize:vertical; color:var(--ink); font:inherit; }
   .script { white-space: pre-wrap; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 12px; max-height: 50vh; overflow: auto; line-height: 1.75; margin: 0 0 10px; font-size: 14px; }
   details { font-size: 13px; margin-top: 6px; }
@@ -347,6 +351,13 @@
       <div id="autoLog" role="log" aria-live="off" tabindex="0"></div>
       <div class="terminalFoot" id="logUpdated">รอข้อมูลจากโปรแกรมในเครื่อง</div>
     </section>
+    </div>
+    <div class="aiNotes" id="aiInstructionsBox" role="group" aria-labelledby="aiInstructionsLabel">
+      <label id="aiInstructionsLabel" for="aiInstructions">คำแนะนำเพิ่มเติมที่ AI ต้องทำตาม</label>
+      <textarea id="aiInstructions" rows="4" maxlength="6000" spellcheck="false" placeholder="เช่น ใช้ภาษาพูด ไม่ใช้คำยาก เปิดเรื่องให้ชวนติดตาม และยกตัวอย่างให้เห็นภาพ"></textarea>
+      <p class="hint">ใช้กับ AI เลือกหัวข้อ เขียนบท และกำกับภาพ · บันทึกไว้ใช้ครั้งต่อไปได้</p>
+      <div class="controls"><button class="ghost" id="saveAiInstructions" type="button">บันทึกไว้ใช้ครั้งต่อไป</button><button class="ghost" id="clearAiInstructions" type="button">ล้างคำแนะนำ</button></div>
+      <div class="status" id="aiInstructionsStatus" role="status" aria-live="polite"></div>
     </div>
     <div class="run">
       <button class="primary" id="startAuto">▶ ทำคลิปอัตโนมัติ</button>

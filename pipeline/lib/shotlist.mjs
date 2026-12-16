@@ -1,3 +1,4 @@
+import { applyAiInstructions } from '../../extension/ai-instructions.js'
 /**
  * ขั้นที่ 4 แบบหลายรอบ — ขอ OUTPUT 5 จาก ChatGPT ทีละชุดช็อต
  *
@@ -81,7 +82,13 @@ ${imageLanguageRule(language, noText)}`
  * prompt ของรอบถัดไป — null เมื่อทุกช็อตมี prompt แล้ว
  * @returns {{ prompt: string, round: number, batch: number, remaining: number } | null}
  */
-export function nextRoundPrompt(config, slug, { title, timecodeText }) {
+export function nextRoundPrompt(config, slug, context) {
+  const next = buildNextRoundPrompt(config, slug, context)
+  if (next) next.prompt = applyAiInstructions(next.prompt, config.script.aiInstructions, 'กำกับภาพ')
+  return next
+}
+
+function buildNextRoundPrompt(config, slug, { title, timecodeText }) {
   const f = shotlistFiles(slug)
   const slots = JSON.parse(readFileSync(f.slots, 'utf8'))
   const raws = readRounds(slug)

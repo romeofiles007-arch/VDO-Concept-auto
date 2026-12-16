@@ -108,6 +108,10 @@
 
   .facts { display: flex; gap: 8px 22px; flex-wrap: wrap; font-size: 14px; margin: 0 0 12px; }
   .facts b { font-size: 18px; }
+  .aiNotes { border:1px solid var(--line); border-radius:12px; padding:12px; margin:12px 0; background:rgba(255,255,255,.18); }
+  .aiNotes label { display:block; font-weight:650; margin-bottom:7px; }
+  .aiNotes textarea { display:block; box-sizing:border-box; width:100%; min-height:100px; padding:10px; border:1px solid var(--line); border-radius:8px; background:var(--bg); color:var(--ink); font:inherit; line-height:1.6; resize:vertical; }
+  .aiNotes .hint { margin:7px 0; }
   .scriptEditor { display:block; width:100%; box-sizing:border-box; min-height:260px; resize:vertical; color:var(--ink); font:inherit; }
   .script { white-space: pre-wrap; background: var(--bg); border: 1px solid var(--line); border-radius: 12px; padding: 16px 18px; max-height: 440px; overflow: auto; line-height: 1.8; margin: 0; }
   audio, video { width: 100%; margin: 4px 0 12px; border-radius: 10px; }
@@ -191,13 +195,20 @@
           <p class="lede">พิมพ์แก้บทได้ แล้วกดบันทึกบทก่อนสร้างเสียง</p>
           <div class="controls"><button class="primary" id="saveScriptEdits" disabled>บันทึกบท</button><button class="ghost" id="resetScriptEdits" disabled>คืนบทที่บันทึกไว้</button><button class="ghost" id="rewriteScript">เขียนบทใหม่</button></div>
           <div class="status" id="scriptEditStatus" role="status" aria-live="polite"></div>
+          <details><summary>ที่อยู่ไฟล์</summary><pre class="box" id="scriptFile"></pre></details>
+          <div class="next"><button class="primary" data-goto="tts">ไปทำเสียงพากย์ →</button></div>
+        </div>
+        <div class="aiNotes" id="aiInstructionsBox" role="group" aria-labelledby="aiInstructionsLabel">
+          <label id="aiInstructionsLabel" for="aiInstructions">คำแนะนำเพิ่มเติมที่ AI ต้องทำตาม</label>
+          <textarea id="aiInstructions" rows="4" maxlength="6000" spellcheck="false" placeholder="เช่น ใช้ภาษาพูด ไม่ใช้คำยาก เปิดเรื่องให้ชวนติดตาม และยกตัวอย่างให้เห็นภาพ"></textarea>
+          <p class="hint">ใช้กับ AI เลือกหัวข้อ เขียนบท และกำกับภาพ · บันทึกไว้ใช้ครั้งต่อไปได้</p>
+          <div class="controls"><button class="ghost" id="saveAiInstructions" type="button">บันทึกไว้ใช้ครั้งต่อไป</button><button class="ghost" id="clearAiInstructions" type="button">ล้างคำแนะนำ</button></div>
+          <div class="status" id="aiInstructionsStatus" role="status" aria-live="polite"></div>
+        </div>
           <button class="primary" id="continueScriptAuto" type="button">▶ ใช้บทนี้ทำคลิปอัตโนมัติ</button>
           <button class="ghost" id="stopScriptAuto" data-stop hidden>หยุดทำคลิป</button>
           <div class="status" data-run-status="autopilot" role="status" aria-live="polite"></div>
           <pre class="box" data-log="autopilot" hidden></pre>
-          <details><summary>ที่อยู่ไฟล์</summary><pre class="box" id="scriptFile"></pre></details>
-          <div class="next"><button class="primary" data-goto="tts">ไปทำเสียงพากย์ →</button></div>
-        </div>
       </section>
 
       <!-- 3 เสียงพากย์ -->
@@ -305,6 +316,7 @@
 
 <script type="module">
   import { createScriptEditor } from "/assets/script-editor.js"
+  import { createAiInstructions } from "/assets/ai-instructions.js"
   import { initIcons, icon } from '/assets/icons.js'
   initIcons()
   const TOKEN = '__BRIDGE_TOKEN__'
@@ -323,6 +335,15 @@
   let S = null // state ล่าสุดจาก bridge
   let current = null
   let localJob = false // งาน ChatGPT ของขั้น 1-2 ที่หน้านี้กำลังรอ
+  let instructionsCache = {}
+  try { instructionsCache = JSON.parse(localStorage.getItem('aiInstructionsDraft') || '{}') } catch {}
+  const aiNotes = createAiInstructions({
+    input: $('aiInstructions'), saveButton: $('saveAiInstructions'), clearButton: $('clearAiInstructions'),
+    read: async () => api('/api/ai-instructions'), write: async (text) => api('/api/ai-instructions', { text }),
+    cache: (value) => { try { localStorage.setItem('aiInstructionsDraft', JSON.stringify(value)) } catch {} },
+    onStatus: (text, kind) => setStatus('aiInstructionsStatus', text, kind),
+  })
+  aiNotes.load(instructionsCache).catch(() => {})
   let scriptSaving = false
   const scriptDrafts = new Map()
   const draftKey = (title) => 'scriptDraft:' + title
@@ -389,6 +410,7 @@
 
 
   async function api(path, body) {
+    if (body && ['/api/autopilot', '/api/autopilot/from-script', '/api/topics', '/api/script'].includes(path)) await aiNotes.flush()
     const res = await fetch(path, {
       method: body ? 'POST' : 'GET',
       headers: { 'content-type': 'application/json', 'x-bridge-token': TOKEN },
