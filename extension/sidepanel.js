@@ -312,7 +312,7 @@ async function connectApp() {
 }
 
 const scriptEditor = createScriptEditor({
-  input: $('scriptText'), saveButton: $('saveScriptEdits'), resetButton: $('resetScriptEdits'),
+  input: $('scriptText'), saveButton: $('saveScriptEdits'), resetButton: $('resetScriptEdits'), continueButton: $('continueScriptAuto'),
   getSource: () => S.script, getKey: () => S.selected?.title ?? null,
   isBusy: () => busy || workBusy(),
   onDraft: (draft) => {
@@ -349,6 +349,28 @@ const scriptEditor = createScriptEditor({
       }
       return saved
     } finally { scriptSaving = false; render() }
+  },
+  onContinue: async ({ key, text }) => {
+    if (S.selected?.title !== key || !S.script) throw new Error('หัวข้อเปลี่ยนแล้ว — เลือกบทที่จะทำคลิปอีกครั้ง')
+    const language = S.script.language ?? S.language
+    const minutes = S.script.minutes ?? S.minutes
+    autoRunning = true
+    autoResume = null
+    S.autoTitle = key
+    render()
+    try {
+      await save()
+      const app = await localApp()
+      const { slug } = await api(app, '/api/autopilot/from-script', { title: key, expectedScript: text, language, minutes })
+      chrome.runtime.sendMessage({ type: 'WAKE' }).catch(() => {})
+      runAuto(app, slug).catch((error) => { autoRunning = false; setStatus('autoStatus', error.message, 'error'); render() })
+      scrollToAutoButton()
+    } catch (error) {
+      autoRunning = false
+      render()
+      if (error.status === 404) throw new Error('โปรแกรมในเครื่องยังเป็นรุ่นเก่า — ปิดแล้วเปิดใหม่ จากนั้นกดใช้บทนี้อีกครั้ง')
+      throw error
+    }
   },
 })
 
@@ -515,10 +537,11 @@ async function openProject(app, slug, { scroll = true } = {}) {
   try {
     const data = await api(app, '/api/open', { slug })
     const topic = { n: 1, title: data.title }
+    const pendingDraft = S.selected?.title === data.title ? S.script?.draft : undefined
     Object.assign(S, {
       topics: S.topics.some((t) => t.title === data.title) ? S.topics : [topic],
       selected: S.topics.find((t) => t.title === data.title) ?? topic,
-      script: data.script ? { text: data.script, language: data.language, minutes: data.targetMinutes } : null,
+      script: data.script ? { text: data.script, language: data.language, minutes: data.targetMinutes, ...(pendingDraft !== undefined ? { draft: pendingDraft } : {}) } : null,
       language: data.language ?? S.language,
       minutes: data.targetMinutes ?? S.minutes,
     })

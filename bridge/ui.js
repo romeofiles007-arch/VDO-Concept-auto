@@ -367,7 +367,7 @@ export function createUi({ jobs, enqueue, lastPoll, token, port, json, readBody,
         config.script.targetMinutes = Number(targetMinutes) || config.script.targetMinutes
         const existing = loadScript(config, topic.title)
         const incoming = String(script).replace(/\r\n/g, '\n').trim()
-        if (manual && (runner.snapshot()?.status === 'running' || production.active() || [...jobs.values()].some((job) => ['queued', 'running'].includes(job.status)))) return json(res, 409, { error: 'มีงานกำลังทำอยู่ — หยุดงานหรือรอให้เสร็จก่อนบันทึกบท' }), true
+        if ((manual || !existing || (existing.script.trim() !== incoming && existing.script.trim() !== cleanScript(String(script)).trim())) && (runner.snapshot()?.status === 'running' || production.active() || [...jobs.values()].some((job) => ['queued', 'running'].includes(job.status)))) return json(res, 409, { error: 'มีงานกำลังทำอยู่ — หยุดงานหรือรอให้เสร็จก่อนบันทึกบท' }), true
         if (manual && typeof expectedScript === 'string' && existing && existing.script.trim() !== expectedScript.trim() && existing.script.trim() !== incoming) return json(res, 409, { error: 'บทในโปรเจกต์เปลี่ยนจากอีกหน้าต่างแล้ว — เปิดโปรเจกต์ใหม่ก่อนบันทึก ร่างที่แก้ยังอยู่' }), true
         const cleanTopics = topics.map((t) => ({ n: Number(t.n), title: String(t.title) }))
         mkdirSync(join(ROOT, 'projects'), { recursive: true })
@@ -863,12 +863,19 @@ export function createUi({ jobs, enqueue, lastPoll, token, port, json, readBody,
       }
 
       // ── ทำคลิปอัตโนมัติ: หัวข้อเดียว → ทุกแผนกทำต่อกันจนได้ MP4 ──
-      if (req.method === 'POST' && path === '/api/autopilot') {
+      if (req.method === 'POST' && (path === '/api/autopilot' || path === '/api/autopilot/from-script')) {
+        const fromScript = path === '/api/autopilot/from-script'
         const body = await readBody(req)
         const title = String(body.title ?? '').trim()
-        const autoTopic = !title && body.autoTopic === true
+        const autoTopic = !fromScript && !title && body.autoTopic === true
         if (!title && !autoTopic) return json(res, 400, { error: 'พิมพ์หัวข้อก่อน' }), true
         const config = loadConfig()
+        if (fromScript) {
+          const approved = loadScript(config, title)
+          if (!approved?.manual || !approved.script.trim()) return json(res, 409, { error: 'บันทึกบทที่จะใช้ทำคลิปก่อนเริ่มงาน' }), true
+          if (typeof body.expectedScript !== 'string' || approved.script !== body.expectedScript) return json(res, 409, { error: 'บทในโปรเจกต์เปลี่ยนแล้ว — ตรวจและบันทึกบทอีกครั้งก่อนทำคลิป' }), true
+          if (runner.snapshot()?.status === 'running' || production.active() || [...jobs.values()].some((job) => ['queued', 'running'].includes(job.status))) return json(res, 409, { error: 'มีงานกำลังทำอยู่ — หยุดงานหรือรอให้เสร็จก่อนใช้บทนี้' }), true
+        }
         if (clipSettings(config).enabled && !hasKey('KIE_API_KEY')) {
           return json(res, 400, { error: 'เปิดแอนิเมชัน Kie อยู่ แต่ยังไม่มี API key — กรอกในตั้งค่าม้าน้ำ หรือเลือกปิดเพื่อใช้ภาพนิ่ง' }), true
         }
@@ -877,7 +884,7 @@ export function createUi({ jobs, enqueue, lastPoll, token, port, json, readBody,
         const minutes = Number(body.minutes) > 0 ? Number(body.minutes) : config.script.targetMinutes
         const genre = GENRES.includes(body.genre) ? body.genre : 'mix'
         // เริ่มใหม่ตั้งแต่แผนกที่เลือก (ไม่ใส่ = ทำต่อจากที่ค้าง) — ต้องมีหัวข้อ ใช้กับคลิปที่มีอยู่แล้ว
-        const restartFrom = title && ['script', 'voice', 'art', 'images', 'clips', 'edit'].includes(body.restartFrom) ? body.restartFrom : null
+        const restartFrom = fromScript ? 'voice' : title && ['script', 'voice', 'art', 'images', 'clips', 'edit'].includes(body.restartFrom) ? body.restartFrom : null
         // เครื่องทำได้ทีละคลิป — บอกให้ชัดว่าใครกำลังทำอยู่ (เดิมขึ้นแค่ "กำลังทำคลิปอัตโนมัติอยู่" ลูกค้าไม่รู้ว่าเป็นของรอบผลิต)
         if (runner.snapshot()?.status === 'running') {
           const p = production.current()

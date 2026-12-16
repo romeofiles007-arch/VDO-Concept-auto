@@ -56,5 +56,5 @@ export function loadScript(config, title) {
   if (!existsSync(file)) return null
   const script = readFileSync(file, 'utf8')
   const meta = existsSync(join(dir, 'meta.json')) ? JSON.parse(readFileSync(join(dir, 'meta.json'), 'utf8')) : {}
-  return { slug, file, script, language: meta.language, ...lengthCheck(config, script, meta.targetMinutes) }
+  return { slug, file, script, language: meta.language, manual: !!meta.manual, ...lengthCheck(config, script, meta.targetMinutes) }
 }

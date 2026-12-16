@@ -350,6 +350,7 @@ function setAsideScript(file) {
 // ── แผนก 1: เขียนบท ──
 async function scriptDepartment() {
   const existing = loadScript(config, title)
+  if (existing?.manual && existing.script.trim()) return dept('script', { status: 'done', detail: 'ใช้บทที่ผู้ใช้บันทึกไว้ โดยไม่เขียนบทใหม่' })
   // บทเดิมยาวผิดเป้าหลายเท่า (เช่นค้างจากรอบที่ ChatGPT เขียนเกิน) → เขียนใหม่ ไม่ใช้ต่อ
   const existingRatio = existing ? existing.minutes / existing.target : 1
   if (existing && existingRatio <= 2 && existingRatio >= 0.5) return dept('script', { status: 'done', detail: `ใช้บทเดิม (~${lengthLabel(existing.minutes)})` })

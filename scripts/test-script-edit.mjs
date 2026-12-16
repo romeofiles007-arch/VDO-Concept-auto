@@ -13,15 +13,16 @@ function element() {
   const handlers = {}
   return { value: '', disabled: false, readOnly: false, addEventListener: (event, fn) => { handlers[event] = fn }, fire: (event) => handlers[event]?.() }
 }
-function editor({ source = { text: 'บทเดิม' }, save, busy = false } = {}) {
-  const input = element(), saveButton = element(), resetButton = element(), statuses = [], calls = []
+function editor({ source = { text: 'บทเดิม' }, save, proceed, busy = false } = {}) {
+  const input = element(), saveButton = element(), resetButton = element(), continueButton = element(), statuses = [], calls = [], continuations = [], events = []
   const state = { source, key: 'เรื่องแรก', busy }
-  const instance = createScriptEditor({ input, saveButton, resetButton, getSource: () => state.source, getKey: () => state.key, isBusy: () => state.busy,
+  const instance = createScriptEditor({ input, saveButton, resetButton, continueButton, getSource: () => state.source, getKey: () => state.key, isBusy: () => state.busy,
     onDraft: text => { if (state.source) state.source.draft = text }, onStatus: (...args) => statuses.push(args),
-    onSave: async snapshot => { calls.push(snapshot); const value = save ? await save(snapshot) : snapshot.text.trim(); if (state.key === snapshot.key) state.source = { text: value }; return value }
+    onSave: async snapshot => { calls.push(snapshot); events.push('save'); const value = save ? await save(snapshot) : snapshot.text.trim(); if (state.key === snapshot.key) state.source = { text: value }; events.push('saved'); return value },
+    onContinue: async snapshot => { events.push('continue'); continuations.push(snapshot); if (proceed) await proceed(snapshot) }
   })
   instance.render()
-  return { ...instance, state, input, saveButton, resetButton, statuses, calls, type: text => { input.value = text; input.fire('input') }, commit: () => saveButton.fire('click') }
+  return { ...instance, state, input, saveButton, resetButton, continueButton, statuses, calls, continuations, events, continue: () => continueButton.fire('click'), type: text => { input.value = text; input.fire('input') }, commit: () => saveButton.fire('click') }
 }
 test('the script is editable and can be saved even without changes', () => {
   const h = editor(); assert.equal(h.input.readOnly, false); assert.equal(h.input.value, 'บทเดิม'); assert.equal(h.saveButton.disabled, false)
@@ -75,7 +76,7 @@ function storage() {
   vm.runInContext('globalThis.route = async (req, path = "/api/import") => { const res = {};\n' + uiSource.slice(routeStart, routeEnd) + '\n};', context)
   const title = 'เรื่องทดสอบ'
   const body = { topics: [{ n: 1, title }], n: 1, language: 'th', targetMinutes: 1 }
-  return { state, config,
+  return { state, config, context, root,
     save: (text, manual = false) => context.disk.saveScript(config, title, text, { manual }),
     load: () => context.disk.loadScript(config, title),
     request: async (extra, path = '/api/import') => { await context.route({ method: 'POST', body: { ...body, ...extra } }, path); return state.result },
@@ -164,4 +165,70 @@ test('an empty writer response does not erase the existing script', async () => 
 
 if (stageSource.includes('function scriptProblem(')) test('explicitly accepting an unchanged generated script also marks it as user-approved narration', async () => {
   const h = storage(); try { const old = h.save('บทสั้นที่ผู้ใช้ยืนยัน'); const out = await h.request({ script: old.script, expectedScript: old.script }, '/api/script/edit'); assert.equal(out.status, 200); assert.equal(h.load().problem, null) } finally { h.cleanup() }
+})
+
+test('one click saves the edited draft before continuing with the exact saved narration', async () => {
+  const h = editor(); h.type('  บทที่ลูกค้าเลือกใช้  '); await h.continue(); assert.deepEqual(h.events, ['save', 'saved', 'continue']); assert.equal(h.state.source.text, 'บทที่ลูกค้าเลือกใช้'); assert.equal(h.continuations[0].text, 'บทที่ลูกค้าเลือกใช้'); assert.equal(h.dirty(), false)
+})
+test('a failed save never starts the pipeline and retains the draft', async () => {
+  const h = editor({ save: async () => { throw new Error('offline') } }); h.type('ร่างที่ต้องเก็บ'); await h.continue(); assert.equal(h.continuations.length, 0); assert.equal(h.input.value, 'ร่างที่ต้องเก็บ'); assert.equal(h.dirty(), true)
+})
+test('a failed pipeline start leaves the successfully saved script available to retry', async () => {
+  const h = editor({ proceed: async () => { throw new Error('busy') } }); h.type('บทที่บันทึกแล้ว'); await h.continue(); assert.equal(h.state.source.text, 'บทที่บันทึกแล้ว'); assert.equal(h.dirty(), false); assert.equal(h.continueButton.disabled, false); assert.match(h.statuses.at(-1)[0], /บันทึกบทแล้ว แต่เริ่มทำคลิปไม่ได้/)
+})
+test('continuing twice during one save cannot launch duplicate pipelines', async () => {
+  let release; const h = editor({ save: snap => new Promise(resolve => { release = () => resolve(snap.text) }) }); h.type('บทใหม่'); const first = h.continue(); await h.continue(); assert.equal(h.calls.length, 1); release(); await first; assert.equal(h.continuations.length, 1)
+})
+test('a project change during save prevents starting the wrong project', async () => {
+  let release; const h = editor({ save: snap => new Promise(resolve => { release = () => resolve(snap.text) }) }); h.type('เรื่องแรก'); const first = h.continue(); h.state.key = 'เรื่องสอง'; h.state.source = { text: 'บทเรื่องสอง' }; h.render(); release(); await first; assert.equal(h.continuations.length, 0); assert.equal(h.state.source.text, 'บทเรื่องสอง')
+})
+test('busy or empty editors cannot start automatic generation', async () => {
+  const h = editor({ busy: true }); await h.continue(); assert.equal(h.calls.length, 0); assert.equal(h.continuations.length, 0); h.state.busy = false; h.type('   '); await h.continue(); assert.equal(h.continuations.length, 0)
+})
+const autopilotRouteStart = uiSource.indexOf("      if (req.method === 'POST' && (path === '/api/autopilot'")
+const autopilotRouteEnd = uiSource.indexOf('\n      }', autopilotRouteStart) + 8
+assert.ok(autopilotRouteStart >= 0 && autopilotRouteEnd > autopilotRouteStart)
+function pipelineStorage() {
+  const h = storage(), starts = []
+  Object.assign(h.context, {
+    clipSettings: () => ({ enabled: false }), hasKey: () => false, GENRES: [],
+    categoryOf: () => ({ id: 'mix' }), selfMonkReady: () => true, SELF_NOT_READY: 'not ready',
+    panelPick: () => null, currentGenre: () => null,
+    readJson: (file, fallback) => existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : fallback,
+    updateConfig: fn => fn(h.config),
+  })
+  h.context.runner.start = (step, slug, options) => { starts.push({ step, slug, options }); h.state.running = true; return { status: 'running', step, slug } }
+  h.context.production.current = () => null
+  vm.runInContext('globalThis.startRoute = async (req, path = "/api/autopilot/from-script") => { const res = {};\n' + uiSource.slice(autopilotRouteStart, autopilotRouteEnd) + '\n};', h.context)
+  return { ...h, starts, start: async extra => { await h.context.startRoute({ method: 'POST', body: { title: 'เรื่องทดสอบ', expectedScript: h.load()?.script, language: 'th', minutes: 1, ...extra } }); return h.state.result } }
+}
+test('approved narration starts at voice even if a caller asks to restart the script', async () => {
+  const h = pipelineStorage(); try { const saved = h.save('บทสั้นที่ลูกค้ารับรอง', true); assert.equal(h.load().manual, true); const out = await h.start({ restartFrom: 'script' }); assert.equal(out.status, 200); assert.equal(h.starts.length, 1); assert.equal(h.starts[0].step, 'autopilot'); assert.equal(h.starts[0].options.restartFrom, 'voice'); assert.equal(h.starts[0].options.autoTopic, false); assert.equal(h.load().script, saved.script) } finally { h.cleanup() }
+})
+test('a script changed after saving is rejected before launching a process', async () => {
+  const h = pipelineStorage(); try { h.save('บทฉบับใหม่', true); const out = await h.start({ expectedScript: 'บทฉบับเก่า' }); assert.equal(out.status, 409); assert.equal(h.starts.length, 0) } finally { h.cleanup() }
+})
+test('missing or unapproved scripts cannot start through the edited-script endpoint', async () => {
+  const h = pipelineStorage(); try { let out = await h.start(); assert.equal(out.status, 409); h.save('บทที่ยังไม่ได้ยืนยัน'); out = await h.start(); assert.equal(out.status, 409); assert.equal(h.starts.length, 0) } finally { h.cleanup() }
+})
+test('the edited-script endpoint cannot choose a different topic automatically', async () => {
+  const h = pipelineStorage(); try { h.save('บทที่รับรอง', true); const out = await h.start({ title: '', autoTopic: true }); assert.equal(out.status, 400); assert.equal(h.starts.length, 0) } finally { h.cleanup() }
+})
+for (const active of ['running', 'producing', 'jobs']) test('automatic continuation does not overlap ' + active, async () => {
+  const h = pipelineStorage(); try { h.save('บทที่รับรอง', true); if (active === 'jobs') h.state.jobs.set('j', { status: 'running' }); else h.state[active] = true; const out = await h.start(); assert.equal(out.status, 409); assert.equal(h.starts.length, 0) } finally { h.cleanup() }
+})
+test('normal resync may not replace narration while a pipeline is running', async () => {
+  const h = storage(); try { h.save('บทที่กำลังใช้', true); h.state.running = true; const out = await h.request({ script: 'บทค้างจากอีกหน้าต่าง' }); assert.equal(out.status, 409); assert.equal(h.load().script, 'บทที่กำลังใช้') } finally { h.cleanup() }
+})
+test('pipeline script department never rewrites approved narration even when its length is far from target', async () => {
+  const source = readFileSync(new URL('../pipeline/autopilot.mjs', import.meta.url), 'utf8').replace(/\r\n/g, '\n')
+  const start = source.indexOf('async function scriptDepartment() {')
+  const code = source.slice(start, source.indexOf('\n}', start) + 2)
+  const calls = []
+  const ctx = vm.createContext({ config: {}, title: 'เรื่องทดสอบ', loadScript: () => ({ manual: true, script: 'คำที่ลูกค้าแก้', minutes: 0.01, target: 10, problem: 'short' }), dept: (id, value) => calls.push([id, value]), askChatGPT: () => { throw new Error('must not rewrite narration') } })
+  vm.runInContext(code + '\nglobalThis.go = scriptDepartment;', ctx); await ctx.go(); assert.equal(calls.length, 1); assert.equal(calls[0][0], 'script'); assert.equal(calls[0][1].status, 'done')
+})
+test('both interfaces provide the single-action continuation button', () => {
+  for (const file of ['extension/sidepanel.html', 'ui/index.html']) assert.match(readFileSync(new URL('../' + file, import.meta.url), 'utf8'), /id="continueScriptAuto"/)
+  for (const file of ['extension/sidepanel.js', 'ui/index.html']) assert.ok(readFileSync(new URL('../' + file, import.meta.url), 'utf8').includes("'/api/autopilot/from-script'"))
 })

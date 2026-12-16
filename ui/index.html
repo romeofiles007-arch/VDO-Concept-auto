@@ -191,6 +191,10 @@
           <p class="lede">พิมพ์แก้บทได้ แล้วกดบันทึกบทก่อนสร้างเสียง</p>
           <div class="controls"><button class="primary" id="saveScriptEdits" disabled>บันทึกบท</button><button class="ghost" id="resetScriptEdits" disabled>คืนบทที่บันทึกไว้</button><button class="ghost" id="rewriteScript">เขียนบทใหม่</button></div>
           <div class="status" id="scriptEditStatus" role="status" aria-live="polite"></div>
+          <button class="primary" id="continueScriptAuto" type="button">▶ ใช้บทนี้ทำคลิปอัตโนมัติ</button>
+          <button class="ghost" id="stopScriptAuto" data-stop hidden>หยุดทำคลิป</button>
+          <div class="status" data-run-status="autopilot" role="status" aria-live="polite"></div>
+          <pre class="box" data-log="autopilot" hidden></pre>
           <details><summary>ที่อยู่ไฟล์</summary><pre class="box" id="scriptFile"></pre></details>
           <div class="next"><button class="primary" data-goto="tts">ไปทำเสียงพากย์ →</button></div>
         </div>
@@ -323,7 +327,7 @@
   const scriptDrafts = new Map()
   const draftKey = (title) => 'scriptDraft:' + title
   const scriptEditor = createScriptEditor({
-    input: $('scriptText'), saveButton: $('saveScriptEdits'), resetButton: $('resetScriptEdits'),
+    input: $('scriptText'), saveButton: $('saveScriptEdits'), resetButton: $('resetScriptEdits'), continueButton: $('continueScriptAuto'),
     getKey: () => S?.selected?.title ?? null,
     getSource: () => {
       const text = S?.project?.script?.script
@@ -365,6 +369,20 @@
         if (S?.selected?.title === key && S.project?.script) S.project.script.script = saved
         await refresh()
         return saved
+      } finally { scriptSaving = false; render() }
+    },
+    onContinue: async ({ key, text }) => {
+      if (S?.selected?.title !== key || !S.project?.script) throw new Error('หัวข้อเปลี่ยนแล้ว — เลือกบทที่จะทำคลิปอีกครั้ง')
+      const language = S.project.script.language ?? S.language
+      const minutes = S.project.script.target ?? S.targetMinutes
+      scriptSaving = true
+      render()
+      try {
+        await api('/api/autopilot/from-script', { title: key, expectedScript: text, language, minutes })
+        await refresh()
+      } catch (error) {
+        if (error.status === 404) throw new Error('โปรแกรมในเครื่องยังเป็นรุ่นเก่า — ปิดแล้วเปิดใหม่ จากนั้นกดใช้บทนี้อีกครั้ง')
+        throw error
       } finally { scriptSaving = false; render() }
     },
   })
@@ -554,6 +572,7 @@
   let lastRunStatus = null
   function renderRun() {
     const r = S.run
+    $('stopScriptAuto').hidden = r?.step !== 'autopilot' || r.status !== 'running'
     for (const el of $$('[data-log]')) {
       const mine = r && r.step === el.dataset.log
       el.hidden = !mine
