@@ -58,6 +58,7 @@ const UI_ASSETS = {
   '/assets/icons.js': ['icons.js', 'text/javascript; charset=utf-8'],
   '/assets/script-editor.js': ['script-editor.js', 'text/javascript; charset=utf-8'],
   '/assets/ai-instructions.js': ['ai-instructions.js', 'text/javascript; charset=utf-8'],
+  '/assets/custom-category.js': ['custom-category.js', 'text/javascript; charset=utf-8'],
   '/assets/cartoon-auto.svg': ['icons/cartoon-auto.svg', 'image/svg+xml'],
 }
 
@@ -897,7 +898,7 @@ export function createUi({ jobs, enqueue, lastPoll, token, port, json, readBody,
         const language = ['th', 'en', 'zh'].includes(body.language) ? body.language : config.script.language
         const titleLanguage = ['th', 'en', 'zh'].includes(body.titleLanguage) ? body.titleLanguage : (config.script.titleLanguage ?? language)
         const minutes = Number(body.minutes) > 0 ? Number(body.minutes) : config.script.targetMinutes
-        const genre = GENRES.includes(body.genre) ? body.genre : 'mix'
+        const genre = (body.genre === 'custom' || GENRES.includes(body.genre)) ? body.genre : 'mix'
         // เริ่มใหม่ตั้งแต่แผนกที่เลือก (ไม่ใส่ = ทำต่อจากที่ค้าง) — ต้องมีหัวข้อ ใช้กับคลิปที่มีอยู่แล้ว
         const restartFrom = fromScript ? 'voice' : title && ['script', 'voice', 'art', 'images', 'clips', 'edit'].includes(body.restartFrom) ? body.restartFrom : null
         // เครื่องทำได้ทีละคลิป — บอกให้ชัดว่าใครกำลังทำอยู่ (เดิมขึ้นแค่ "กำลังทำคลิปอัตโนมัติอยู่" ลูกค้าไม่รู้ว่าเป็นของรอบผลิต)
@@ -1012,7 +1013,7 @@ export function createUi({ jobs, enqueue, lastPoll, token, port, json, readBody,
             if (body.minutes !== undefined && Number(body.minutes) >= 0.5 && Number(body.minutes) <= 60) c.script.targetMinutes = Number(body.minutes)
             // ภาษาพากย์ / หมวดหัวข้อ — ตั้งเวลาผลิตอ่านจาก config เช่นกัน (ไม่สุ่ม = ใช้ค่านี้)
             if (['th', 'en', 'zh'].includes(body.language)) c.script.language = body.language
-            if (body.genre === 'mix' || GENRES.includes(body.genre)) c.script.genre = body.genre
+            if (body.genre === 'mix' || (body.genre === 'custom' || GENRES.includes(body.genre))) c.script.genre = body.genre
             if (['off', 'on'].includes(body.imageText)) c.images = { ...(c.images ?? {}), noText: body.imageText === 'off' }
             // ม้าน้ำ/Kie: 'off' หรือเปอร์เซ็นต์ของฉากทั้งเรื่อง
             const aiCoverage = body.aiCoverage ?? body.aiClips // aiClips รองรับ extension รุ่นเก่า
@@ -1140,7 +1141,7 @@ export function createUi({ jobs, enqueue, lastPoll, token, port, json, readBody,
       if (req.method === 'POST' && path === '/api/topics') {
         const { titleLanguage, genre } = await readBody(req)
         const config = loadConfig()
-        if (GENRES.includes(genre)) config.script.genre = genre
+        if ((genre === 'custom' || GENRES.includes(genre))) config.script.genre = genre
         if (titleLanguage) {
           if (!['th', 'en', 'zh'].includes(titleLanguage)) return json(res, 400, { error: 'ภาษาต้องเป็น th, en หรือ zh' }), true
           config.script.titleLanguage = titleLanguage

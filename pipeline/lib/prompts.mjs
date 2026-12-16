@@ -1,3 +1,4 @@
+import { customGenreRule } from '../../extension/custom-category.js'
 import { readFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { ROOT, loadConfig, slugify } from './config.mjs'
@@ -66,7 +67,7 @@ ${artBodyRule(artStyleOf(slug, config), bodyStyleRule(), hasCharacterRef())}${ar
 - Env ต้องเป็นฉากที่มีรายละเอียดตาม BACKGROUNDS ใน Style Bible (สถานที่ + ของประกอบฉาก 3–6 ชิ้น + แสง/บรรยากาศ + โทนสี) ห้ามเขียนแค่ "พื้นหลังสีเรียบ"
 ${NO_FRAME_RULE}
 ${NO_YELLOW_RULE}
-${imageLanguageRule(clipLanguage(config, slug), noTextOn(config))}${shared.aiInstructionsRule(config.script.aiInstructions, "กำกับภาพ")}`
+${imageLanguageRule(clipLanguage(config, slug), noTextOn(config))}${config.script.genre === 'custom' ? customGenreRule() : ''}${shared.aiInstructionsRule(config.script.aiInstructions, "กำกับภาพ")}`
 }
 
 /**
@@ -202,7 +203,7 @@ ${NO_YELLOW_FLOW}
 
 ${portrait ? fitPortrait(agentBrief) : agentBrief}
 
-ย้ำ: ${colorReminder} · ${NO_YELLOW_REMIND} · ${NO_FRAME_REMIND} · ห้ามมีป้ายชื่อ @TAG หรือชื่อตัวละครในภาพ — ${textRule}${shared.aiInstructionsRule(config.script.aiInstructions, "วาดภาพ")}`
+ย้ำ: ${colorReminder} · ${NO_YELLOW_REMIND} · ${NO_FRAME_REMIND} · ห้ามมีป้ายชื่อ @TAG หรือชื่อตัวละครในภาพ — ${textRule}${config.script.genre === 'custom' ? customGenreRule() : ''}${shared.aiInstructionsRule(config.script.aiInstructions, "วาดภาพ")}`
 }
 
 /** แยก shot list ออกจาก OUTPUT 5 แล้วจับคู่กับช่อง shot ที่เราคำนวณไว้ */

@@ -1,3 +1,4 @@
+import { customGenreRule } from '../../extension/custom-category.js'
 import { applyAiInstructions } from '../../extension/ai-instructions.js'
 /**
  * ขั้นที่ 4 แบบหลายรอบ — ขอ OUTPUT 5 จาก ChatGPT ทีละชุดช็อต
@@ -84,7 +85,7 @@ ${imageLanguageRule(language, noText)}`
  */
 export function nextRoundPrompt(config, slug, context) {
   const next = buildNextRoundPrompt(config, slug, context)
-  if (next) next.prompt = applyAiInstructions(next.prompt, config.script.aiInstructions, 'กำกับภาพ')
+  if (next) next.prompt = applyAiInstructions(next.prompt, config.script.aiInstructions, 'กำกับภาพ') + (config.script.genre === 'custom' ? '\n' + customGenreRule() : '')
   return next
 }
 

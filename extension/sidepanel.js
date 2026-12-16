@@ -1,3 +1,4 @@
+import { CUSTOM_GENRE_LABEL, bindCustomGenre } from './custom-category.js'
 import { createAiInstructions, applyAiInstructions } from './ai-instructions.js'
 import { createScriptEditor } from './script-editor.js'
 /**
@@ -255,7 +256,7 @@ async function writeScript() {
   setStatus('scriptEditStatus', 'กำลังเขียนบทใหม่ — บทเดิมยังอยู่จนกว่าจะเขียนสำเร็จ', 'busy')
   $('scriptRawBox').hidden = true
   S.minutes = readLength('minutes', 60)
-  const opts = { language: S.language, targetMinutes: S.minutes, wordsPerMinute: WORDS_PER_MINUTE, engage: clip?.engage !== 'off' }
+  const opts = { genre: S.genre, language: S.language, targetMinutes: S.minutes, wordsPerMinute: WORDS_PER_MINUTE, engage: clip?.engage !== 'off' }
   try {
     const text = await withBusy('scriptStatus', 'ChatGPT กำลังเขียนบท (บทยาว ใช้เวลาหลายนาที)', async () =>
       askChatGPT(scriptPrompt(await blueprint(), S.selected.title, opts)),
@@ -297,7 +298,7 @@ $('downloadScript').addEventListener('click', () => {
 
 // ── โปรแกรมในเครื่อง (bridge) ──
 async function api(app, path, body) {
-  if (body && ['/api/autopilot', '/api/autopilot/from-script', '/api/topics', '/api/script', '/api/shotlist/start'].includes(path)) await aiNotes.flush()
+  if (body && ['/api/autopilot', '/api/autopilot/from-script', '/api/topics', '/api/script', '/api/shotlist/start', '/api/production/start', '/api/production/resume'].includes(path)) await aiNotes.flush()
   const res = await fetch(`${app.url}${path.slice(1)}`, {
     method: body ? 'POST' : 'GET',
     headers: { 'content-type': 'application/json', 'x-bridge-token': app.token },
@@ -1476,7 +1477,7 @@ async function confirmStart({ kind, title = '', autoTopic = false, schedule = nu
   if (voices) Object.assign(V, voices, { loaded: true })
   const c = settings
   const label = (list, id) => (list ?? []).find((o) => o.id === id)?.label ?? id
-  const genre = !S.genre || S.genre === 'mix' ? 'สุ่มคนละแนว' : S.genre
+  const genre = !S.genre || S.genre === 'mix' ? 'สุ่มคนละแนว' : S.genre === 'custom' ? CUSTOM_GENRE_LABEL : S.genre
   const rand = schedule?.random ?? {}
   const rows = []
   const add = (name, value, note = '') => rows.push([name, value, note])
@@ -1738,6 +1739,7 @@ function renderTopicMode() {
   $('genreBox').hidden = mode === 'manual'
   $('topicGenre').disabled = busy || localBusy()
   $('topicGenre').value = S.genre ?? 'mix'
+  customGenre.render()
   $('topicAutoHint').hidden = mode !== 'auto'
   $('autoTitleBox').hidden = mode === 'auto' && !autoRunning
   $('suggestTopics').disabled = busy || localBusy()
@@ -1778,9 +1780,10 @@ function renderTopicMode() {
 }
 
 // ── แนวคลิป: สุ่มหลากหลาย หรือเจาะแนวเดียว ──
-for (const g of ['mix', ...GENRES]) {
-  $('topicGenre').append(Object.assign(document.createElement('option'), { value: g, textContent: g === 'mix' ? '🎲 สุ่มหลากหลายแนว (แนะนำ)' : g }))
+for (const g of ['mix', ...GENRES, 'custom']) {
+  $('topicGenre').append(Object.assign(document.createElement('option'), { value: g, textContent: g === 'custom' ? CUSTOM_GENRE_LABEL : g === 'mix' ? '🎲 สุ่มหลากหลายแนว (แนะนำ)' : g }))
 }
+const customGenre = bindCustomGenre({ select: $('topicGenre'), hint: $('customGenreHint'), input: $('aiInstructions'), box: $('aiInstructionsBox'), notesHint: $('aiInstructionsHint'), notesLabel: $('aiInstructionsLabel') })
 $('topicGenre').addEventListener('change', async () => {
   S.genre = $('topicGenre').value
   await save()

@@ -1,3 +1,4 @@
+import { customGenreRule, customTopicsPrompt, customScriptPrompt } from './custom-category.js'
 import { aiInstructionsRule } from './ai-instructions.js'
 export { aiInstructionsRule } from './ai-instructions.js'
 /**
@@ -81,6 +82,7 @@ export const isBuddhist = (genre) => String(genre ?? '').startsWith('พระ�
  * คำตอบรุ่นเก่าไม่มีคอลัมน์ Genre → ตัดสินไม่ได้ ให้ผ่าน
  */
 export function topicInGenre(topic, genre) {
+  if (genre === 'custom') return true
   if (!genre || genre === 'mix') return true
   const g = String(topic?.genre ?? '').trim()
   if (!g) return true
@@ -129,6 +131,7 @@ function lang(code) {
 }
 
 export function topicsPrompt(blueprint, { aiInstructions = '', titleLanguage = 'en', genre = 'mix' } = {}) {
+  if (genre === 'custom') return customTopicsPrompt({ aiInstructions, languageName: lang(titleLanguage).name, scored: false })
   const title = lang(titleLanguage)
   return `${blueprint}
 
@@ -161,6 +164,7 @@ const BUDDHIST_ANGLES = [
 const pickAngles = (n, genre) => [...(isBuddhist(genre) ? BUDDHIST_ANGLES : ANGLES)].sort(() => Math.random() - 0.5).slice(0, n)
 
 export function scoredTopicsPrompt(blueprint, { aiInstructions = '', titleLanguage = 'th', minutes = 5, avoid = [], seen = [], genre = 'mix', insights = '' } = {}) {
+  if (genre === 'custom') return customTopicsPrompt({ aiInstructions, languageName: lang(titleLanguage).name, scored: true, minutes, avoid, seen, insights })
   const title = lang(titleLanguage)
   return `${blueprint}
 
@@ -222,7 +226,8 @@ export function lengthLabel(minutes) {
   return sec % 60 ? `${m} นาที ${sec % 60} วินาที` : `${m} นาที`
 }
 
-export function scriptPrompt(blueprint, title, { aiInstructions = '', language = 'th', targetMinutes = 10, wordsPerMinute = 150, engage = true, insights = '' } = {}) {
+export function scriptPrompt(blueprint, title, { genre = 'mix', aiInstructions = '', language = 'th', targetMinutes = 10, wordsPerMinute = 150, engage = true, insights = '' } = {}) {
+  if (genre === 'custom') return customScriptPrompt({ title, aiInstructions, languageName: lang(language).name, lengthRule: 'ความยาวเป้าหมาย ' + targetMinutes + ' นาที ประมาณ ' + Math.round(targetMinutes * wordsPerMinute * (language === 'zh' ? HAN_CHARS_PER_WORD : 1)) + ' ' + lang(language).unit, personRule: lang(language).person, engagementRule: engage ? engageRule(language) : '', readingsRule: language === 'th' ? READINGS_RULE : '' })
   const words = Math.round(targetMinutes * wordsPerMinute)
   const vo = lang(language)
   return `${blueprint}

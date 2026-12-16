@@ -91,7 +91,7 @@ export function pickClip(s, config, rand = Math.random) {
   const pick = (list) => list[Math.floor(rand() * list.length)]
   const language = s.random.language ? pick(s.languages) : config.script.language ?? 'th'
   return {
-    genre: GENRES.includes(config.script.genre) ? config.script.genre : 'mix',
+    genre: config.script.genre === 'custom' ? 'custom' : GENRES.includes(config.script.genre) ? config.script.genre : 'mix',
     language,
     // ชื่อเรื่องภาษาเดียวกับเสียงพากย์เมื่อสุ่มภาษา (คลิปจีนชื่อจีน)
     titleLanguage: s.random.language ? language : config.script.titleLanguage ?? language,
