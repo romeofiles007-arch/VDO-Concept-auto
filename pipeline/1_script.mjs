@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * ขั้นที่ 1 — หัวข้อ + VO script ผ่าน ChatGPT (Chrome extension)
+ * ขั้นที่ 1 — หัวข้อ + VO script ผ่าน ChatGPT หรือ Gemini เว็บ (Chrome extension)
  *
  *   node pipeline/1_script.mjs topics            → ขอ 5 หัวข้อ viral
  *   node pipeline/1_script.mjs script 3          → เขียนสคริปต์จากหัวข้อข้อ 3
@@ -9,6 +9,7 @@
  */
 import { writeFileSync, readFileSync, existsSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
+import { writerOf } from '../extension/writer.js'
 import { loadConfig, ROOT } from './lib/config.mjs'
 import { requireBridge, runJob } from './lib/bridge.mjs'
 import { topicsPrompt, scriptPrompt, parseTopics } from './lib/prompts.mjs'
@@ -45,15 +46,16 @@ if (config.script.provider !== 'chatgpt-extension') {
 }
 
 async function ask(prompt, label) {
+  const writer = writerOf(config.script.writer)
   await requireBridge()
-  console.log(`ส่งงานให้ ChatGPT (${label}) — ดูเบราว์เซอร์ได้เลย`)
+  console.log(`ส่งงานให้ ${writer.label} (${label}) — ดูเบราว์เซอร์ได้เลย`)
   const result = await runJob({
-    agent: 'chatgpt',
+    agent: writer.agent,
     kind: 'prompt',
-    payload: { prompt, newChat: true, outDir: join(ROOT, 'projects') },
+    payload: { prompt, newChat: true, webFallback: true, outDir: join(ROOT, 'projects') },
     timeoutMs: 20 * 60_000,
   })
-  if (!result.text) throw new Error('ChatGPT ไม่ได้ส่งข้อความกลับมา')
+  if (!result.text) throw new Error(writer.label + ' ไม่ได้ส่งข้อความกลับมา')
   return result.text
 }
 

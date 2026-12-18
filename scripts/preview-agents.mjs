@@ -40,6 +40,8 @@ window.fetch = async (input, init) => {
     // หยุดทุกอย่าง: จำค่าที่กด (?halt=on เริ่มแบบหยุดอยู่) · เครดิต: ?eleven=error = key ไม่มีสิทธิ์อ่าน
     let sent = {}
     try { sent = JSON.parse(init?.body || '{}') } catch {}
+    if (url.pathname === '/api/gemini-key' && sent.key) window.fixtureWriterKey = true
+    if (url.pathname === '/api/clip-settings' && sent.writer) window.fixtureWriter = sent.writer
     if (url.pathname === '/api/halt' && 'on' in sent) window.fixtureHalt = !!sent.on
     const haltOn = window.fixtureHalt ?? params.get('halt') === 'on'
     const payload = url.pathname === '/api/halt' ? {halted: haltOn, at: haltOn ? Date.now() - 600000 : null, run: null, production: false}
@@ -76,7 +78,7 @@ window.fetch = async (input, init) => {
       : url.pathname.startsWith('/api/production') ? {settings:{count:params.get('prodstate')?5:1,start:params.get('prod')==='daily'?'daily':'now',time:'22:00',delayMin:20,delayMax:40,random:{genre:true,art:true,narration:true,language:false},languages:['th'],autoPost:'ai'},state:params.get('prodstate')==='wait' ? {active:true,made:2,failed:0,run:null,nextAt:Date.now()+(3*60+12)*60e3,history:[]}
           : params.get('prodstate')==='run' ? {active:true,made:1,failed:0,run:{startedAt:Date.now()-300e3,language:'th'},nextAt:null,history:[{ok:true,title:'คลิปก่อนหน้า',slug:'c0',startedAt:Date.now()-3600e3,endedAt:Date.now()-2100e3}]}
           : {active:false,made:0,failed:0,run:null,nextAt:null,history:[]},postTargets:0,languages:['th','zh','en']}
-      : url.pathname === '/api/clip-settings' ? {orientation:'landscape',subtitles:'none',pause:'natural',motion:'gentle',engage:'on',aiCoverage:params.get('kie')==='on'?'20':'off',music:params.get('music')==='off'?undefined:{mode:params.get('music')==='random'?'random':'one',file:'เพลงทะเลสงบ - Ocean Calm Background.mp3',volume:'normal',maxMb:40,tracks:[{name:'เพลงทะเลสงบ - Ocean Calm Background.mp3',mb:3.4,url:'/x.mp3?v=1'},{name:'happy-ukulele.m4a',mb:2.1,url:'/y.m4a?v=1'}],options:{mode:[{id:'off',label:'ไม่มี'},{id:'one',label:'เพลงที่เลือก'},{id:'random',label:'🎲 สุ่มทีละคลิป'}],volume:[{id:'soft',label:'เบา'},{id:'normal',label:'กลาง'},{id:'loud',label:'ดัง'}]}},kieTier:'cheap',kie:{hasKey:false,label:'ถูก',name:'Seedance 1.5 Pro',credits:8.75,detail:'480p · 5 วิ'},options:{subtitles:[{id:'none',label:'ไม่ใส่'}],pause:[{id:'natural',label:'ปกติ'}],motion:[{id:'gentle',label:'ซูมช้า'}],engage:[{id:'on',label:'ชวนคุย'},{id:'off',label:'ไม่ชวน'}],aiCoverage:[{id:'off',label:'ปิด'},{id:'20',label:'20%'},{id:'60',label:'60%'},{id:'80',label:'80%'},{id:'100',label:'100%'}],kieTier:[{id:'cheap',label:'ถูก',name:'Seedance 1.5 Pro',credits:8.75,detail:'480p · 5 วิ'},{id:'mid',label:'พอใช้',name:'Hailuo 2.3',credits:30,detail:'768p · 6 วิ'},{id:'pro',label:'เก่ง',name:'Kling 2.6',credits:55,detail:'คมชัด · 5 วิ'}]}} : {}
+      : url.pathname === '/api/clip-settings' ? {writerHasKey:!!window.fixtureWriterKey,writer:window.fixtureWriter || params.get('writer') || 'chatgpt',orientation:'landscape',subtitles:'none',pause:'natural',motion:'gentle',engage:'on',aiCoverage:params.get('kie')==='on'?'20':'off',music:params.get('music')==='off'?undefined:{mode:params.get('music')==='random'?'random':'one',file:'เพลงทะเลสงบ - Ocean Calm Background.mp3',volume:'normal',maxMb:40,tracks:[{name:'เพลงทะเลสงบ - Ocean Calm Background.mp3',mb:3.4,url:'/x.mp3?v=1'},{name:'happy-ukulele.m4a',mb:2.1,url:'/y.m4a?v=1'}],options:{mode:[{id:'off',label:'ไม่มี'},{id:'one',label:'เพลงที่เลือก'},{id:'random',label:'🎲 สุ่มทีละคลิป'}],volume:[{id:'soft',label:'เบา'},{id:'normal',label:'กลาง'},{id:'loud',label:'ดัง'}]}},kieTier:'cheap',kie:{hasKey:false,label:'ถูก',name:'Seedance 1.5 Pro',credits:8.75,detail:'480p · 5 วิ'},options:{subtitles:[{id:'none',label:'ไม่ใส่'}],pause:[{id:'natural',label:'ปกติ'}],motion:[{id:'gentle',label:'ซูมช้า'}],engage:[{id:'on',label:'ชวนคุย'},{id:'off',label:'ไม่ชวน'}],aiCoverage:[{id:'off',label:'ปิด'},{id:'20',label:'20%'},{id:'60',label:'60%'},{id:'80',label:'80%'},{id:'100',label:'100%'}],kieTier:[{id:'cheap',label:'ถูก',name:'Seedance 1.5 Pro',credits:8.75,detail:'480p · 5 วิ'},{id:'mid',label:'พอใช้',name:'Hailuo 2.3',credits:30,detail:'768p · 6 วิ'},{id:'pro',label:'เก่ง',name:'Kling 2.6',credits:55,detail:'คมชัด · 5 วิ'}]}} : {}
     return new Response(JSON.stringify(payload), {headers:{'content-type':'application/json'}})
   }
   return originalFetch(input, init)
@@ -146,7 +148,7 @@ createServer((req, res) => {
         departments:failed ? {[auto]:{status:'failed',detail:'ทดสอบงานไม่สำเร็จ'}} : null} : null, at:Date.now()
     }))
   }
-  const file = resolve(base, '.' + (url.pathname === '/' ? '/sidepanel.html' : url.pathname))
+  const file = resolve(base, '.' + (url.pathname === '/' ? '/sidepanel.html' : url.pathname.replaceAll('%20', ' ')))
   if (!file.startsWith(base + sep) || !types[extname(file)] || !existsSync(file)) {res.writeHead(404);return res.end()}
   let content = readFileSync(file)
   if (extname(file) === '.html') {

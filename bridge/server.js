@@ -14,7 +14,9 @@ import { createServer } from 'node:http'
 import { randomUUID, randomBytes } from 'node:crypto'
 import { writeFileSync, mkdirSync, appendFileSync, readFileSync, existsSync, renameSync } from 'node:fs'
 import { join, dirname } from 'node:path'
-import { ROOT } from '../pipeline/lib/config.mjs'
+import { generateText } from './gemini-text.js'
+import { chatQuotaReached } from '../extension/writer.js'
+import { ROOT, loadConfig } from '../pipeline/lib/config.mjs'
 import { loadEnv } from '../pipeline/lib/env.mjs'
 import { createUi } from './ui.js'
 import { watchBridgeCode, extensionVersion, extensionManifestVersion } from './selfupdate.js'
@@ -55,14 +57,20 @@ function saveJobs() {
   }, 300)
 }
 try {
-  if (existsSync(JOBS_FILE)) for (const j of JSON.parse(readFileSync(JOBS_FILE, 'utf8'))) jobs.set(j.id, { ...j, touchedAt: Date.now() })
+  if (existsSync(JOBS_FILE)) for (const j of JSON.parse(readFileSync(JOBS_FILE, 'utf8'))) {
+    // ห้ามส่งคำขอ API ที่อาจคิดเงินซ้ำหลังโปรแกรมเริ่มใหม่
+    if (j.agent === 'gemini-api' && ['running', 'queued'].includes(j.status)) {
+      Object.assign(j, { status: 'error', error: 'โปรแกรมปิดระหว่างรอ Gemini API กรุณาตรวจสอบก่อนลองใหม่' })
+    }
+    jobs.set(j.id, { ...j, touchedAt: Date.now() })
+  }
 } catch {}
 
 /**
  * งานที่ส่งให้ extension แล้วเงียบหาย (แท็บถูกปิด, service worker ตาย, Chrome ปิด)
  * content script ส่ง heartbeat ทุก 20 วิระหว่างทำงาน → เงียบเกินนี้ถือว่าหลุด ส่งงานให้ใหม่
  */
-const STALE_MS = { chatgpt: 3 * 60_000, flow: 6 * 60_000, meta: 4 * 60_000 }
+const STALE_MS = { gemini: 3 * 60_000, chatgpt: 3 * 60_000, flow: 6 * 60_000, meta: 4 * 60_000 }
 const MAX_ATTEMPTS = 3
 
 /**
@@ -86,7 +94,7 @@ setInterval(() => {
       dropOrphan(job)
       continue
     }
-    if (job.status !== 'running') continue
+    if (job.status !== 'running' || job.agent === 'gemini-api') continue
     if (Date.now() - (job.touchedAt ?? job.createdAt) < (STALE_MS[job.agent] ?? 5 * 60_000)) continue
     job.attempts = (job.attempts ?? 1) + 1
     if (job.attempts > MAX_ATTEMPTS) {
@@ -182,6 +190,28 @@ function dispatch(job) {
   log(`ส่งงาน ${job.kind} (${job.id.slice(0, 8)}) ให้ ${job.agent}`)
 }
 
+async function runGeminiApi(job) {
+  job.status = 'running'
+  const controller = new AbortController()
+  const timer = setInterval(() => {
+    if (job.cancelled || job.status !== 'running') controller.abort()
+  }, 500)
+  try {
+    const { script } = loadConfig()
+    if (script.writer !== 'gemini' || job.kind !== 'prompt') throw new Error('เลือก Gemini API ในหัวข้อและบทก่อนเริ่มงาน')
+    const result = await generateText(job.payload.prompt, {
+      key: process.env.GEMINI_API_KEY?.trim(), model: script.geminiModel,
+      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10 * 60_000)]),
+    })
+    if (!job.cancelled) Object.assign(job, { status: 'done', result })
+  } catch (err) {
+    if (!job.cancelled) Object.assign(job, { status: 'error', error: err.message })
+  } finally {
+    clearInterval(timer)
+    saveJobs()
+  }
+}
+
 function enqueue(agent, kind, payload) {
   const job = { id: randomUUID(), agent, kind, payload, status: 'queued', progress: null, createdAt: Date.now(), touchedAt: Date.now(), attempts: 1 }
   // หยุดทุกอย่างอยู่ → งานใหม่จบเป็น error ทันที ไม่เข้าคิว (ฝั่งที่สั่งได้คำตอบเร็ว ไม่ค้างรอ)
@@ -189,7 +219,9 @@ function enqueue(agent, kind, payload) {
   jobs.set(job.id, job)
   saveJobs()
   log(`รับงาน ${kind} → ${agent} (${job.id.slice(0, 8)})`)
-  dispatch(job)
+  if (agent === 'gemini-api') {
+    if (!job.cancelled) void runGeminiApi(job)
+  } else dispatch(job)
   return job
 }
 
@@ -252,6 +284,7 @@ const server = createServer(async (req, res) => {
       job.watchedAt = Date.now() // ยังมีคนรองานนี้อยู่
       return json(res, 200, {
         status: job.status,
+        agent: job.agent,
         progress: job.progress,
         result: job.result ?? null,
         error: job.error ?? null,
@@ -370,7 +403,22 @@ const server = createServer(async (req, res) => {
     if (req.method === 'POST' && path === '/error') {
       const { id, message } = await readBody(req)
       const job = jobs.get(id)
-      if (job && job.status !== 'done') {
+      if (job && !job.cancelled && job.status === 'running' && job.agent === 'chatgpt' && job.kind === 'prompt'
+          && job.payload.newChat !== false && chatQuotaReached(message)
+          && (job.payload.webFallback || ['topics', 'script'].includes(job.payload.uiStage))) {
+        // ใช้ id เดิมเพื่อให้ปุ่มหยุดและผู้รอผลติดตามงานเดิมต่อได้
+        job.agent = 'gemini'
+        job.status = 'queued'
+        job.touchedAt = Date.now()
+        job.payload.label = (job.payload.label || 'หัวข้อและบท') + ' (Gemini เว็บแทน ChatGPT)'
+        job.progress = null
+        job.attempts = 1
+        log('ChatGPT เกินโควตา → สลับไป Gemini เว็บ (' + id.slice(0, 8) + ')')
+        dispatch(job)
+        saveJobs()
+        return json(res, 200, { ok: true })
+      }
+      if (job && !job.cancelled && job.status !== 'done') {
         job.status = 'error'
         job.error = message
         saveJobs()
@@ -388,7 +436,7 @@ const server = createServer(async (req, res) => {
 /** มีงานค้างอยู่ไหม: งานของ ChatGPT/Flow ในคิว หรือขั้นของ pipeline กำลังรัน */
 // นับเฉพาะงานของแท็บจริง — งานทดสอบ (agent x / cancel-test / flow-selftest) ที่ค้างไว้เคยขวางไม่ให้ bridge รีสตาร์ทรับโค้ดใหม่
 const REAL_AGENTS = new Set(['chatgpt', 'gemini', 'flow', 'meta'])
-const liveJob = (j) => REAL_AGENTS.has(j.agent) && (j.status === 'running' || (j.status === 'queued' && Date.now() - j.createdAt < 30 * 60_000))
+const liveJob = (j) => (REAL_AGENTS.has(j.agent) || j.agent === 'gemini-api') && (j.status === 'running' || (j.status === 'queued' && Date.now() - j.createdAt < 30 * 60_000))
 const workInProgress = () => ui.busy() || posting.busy() || analysis.busy() || [...jobs.values()].some(liveJob)
 
 /**
@@ -404,6 +452,8 @@ function busyReason() {
   const label = String(job.payload?.label ?? '')
   if (/ตรวจคลิป/.test(label)) return 'AI กำลังตรวจคลิปในคิวโพสต์'
   if (/คิดชื่อคลิป/.test(label)) return 'ChatGPT กำลังเขียนชื่อคลิปและคำบรรยาย'
+  if (job.agent === 'gemini-api') return 'Gemini API กำลังทำงานอยู่'
+  if (job.agent === 'gemini') return 'Gemini เว็บกำลังทำงานอยู่'
   return job.agent === 'flow' ? 'Google Flow กำลังทำงานอยู่' : job.agent === 'meta' ? 'Meta AI กำลังทำงานอยู่' : 'ChatGPT กำลังทำงานอยู่'
 }
 
@@ -433,5 +483,5 @@ server.on('error', (err) => {
 server.listen(PORT, '127.0.0.1', () => {
   log(`bridge ทำงานที่ http://127.0.0.1:${PORT} (เปิดเฉพาะ localhost)`)
   console.log(`หน้า UI: http://127.0.0.1:${PORT}/`)
-  console.log('เปิดค้างไว้ระหว่างรันขั้นที่ 1 (ChatGPT) และขั้นที่ 5 (Google Flow)')
+  console.log('เปิดค้างไว้ระหว่างรันขั้นที่ 1 (ChatGPT หรือ Gemini) และขั้นที่ 5 (Google Flow)')
 })

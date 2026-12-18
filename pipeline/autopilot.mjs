@@ -3,7 +3,7 @@
  * ทำคลิปอัตโนมัติ — พิมพ์หัวข้อ กดครั้งเดียว ได้ MP4
  *
  * ทำงานเป็นแผนก ส่งต่องานกันตามลำดับ แต่ละแผนกตรวจงานตัวเองและลองใหม่เมื่อพลาด:
- *   1. เขียนบท      ChatGPT (extension) เขียน VO script ตาม Blueprint
+ *   1. เขียนบท      ChatGPT, Gemini เว็บ หรือ Gemini API เขียน VO script ตาม Blueprint
  *   2. เสียงพากย์    เสียงที่เลือกไว้ (เสียงเราเอง / Edge / Gemini) + timecode
  *   3. กำกับภาพ     ChatGPT เขียน Style/Character Bible + prompt ภาพทีละรอบจนครบทุกช็อต
  *   4. วาดภาพ       Google Flow Agent (0 credits) สร้างเฉพาะช็อตที่ยังขาดจนครบ
@@ -24,6 +24,7 @@ import { join, dirname } from 'node:path'
 import { loadConfig, projectDir, slugify, ROOT } from './lib/config.mjs'
 import { requireBridge, runJob } from './lib/bridge.mjs'
 import { scriptPrompt, scoredTopicsPrompt, parseScoredTopics } from './lib/prompts.mjs'
+import { writerOf } from '../extension/writer.js'
 import { lengthLabel, topicInGenre } from '../extension/prompts.js'
 import { saveScript, loadScript } from './lib/stage2.mjs'
 import { shotlistFiles, readRounds, resetRounds, mergeRounds, saveRound, nextRoundPrompt } from './lib/shotlist.mjs'
@@ -38,6 +39,30 @@ import { exportForAutoPost } from './lib/autopost.mjs'
 // ── อาร์กิวเมนต์ ──
 const raw = process.argv.slice(2)
 const config = loadConfig()
+let writer = writerOf(config.script.writer)
+let switchedToWeb = false
+let state
+
+// ลิมิตมีผลเฉพาะคลิปนี้ ไม่เขียนทับค่าที่ผู้ใช้เลือกสำหรับคลิปถัดไป
+function runPrompt(job) {
+  if (job.agent !== 'chatgpt') return runJob(job)
+  if (switchedToWeb) return runJob({ ...job, agent: 'gemini' })
+  return runJob({
+    ...job,
+    payload: { ...job.payload, webFallback: true },
+    onWebFallback() {
+      switchedToWeb = true
+      console.warn('ChatGPT เกินโควตา — ใช้ Gemini เว็บแทนจนจบคลิปนี้')
+      if (writer.agent === 'chatgpt' && (!state || state.current === 'script')) {
+        writer = writerOf('gemini-web')
+        if (state) {
+          state.writer = writer.id
+          dept('script', { detail: 'ChatGPT เกินโควตา — Gemini เว็บกำลังเขียนบทแทน' })
+        }
+      }
+    },
+  })
+}
 const words = []
 let restartFrom = null // เริ่มใหม่ตั้งแต่แผนกนี้: script | voice | art | images | clips | edit
 for (let i = 0; i < raw.length; i++) {
@@ -60,7 +85,7 @@ if (!title && !autoTopic) {
   process.exit(1)
 }
 
-// ── แผนกคิดหัวข้อ (เฉพาะ --auto-topic): ChatGPT เสนอ 5 หัวข้อพร้อมคะแนน → เลือกคะแนนสูงสุดที่ยังไม่เคยทำ ──
+// ── แผนกคิดหัวข้อ (เฉพาะ --auto-topic): ผู้เขียนที่เลือกเสนอ 5 หัวข้อพร้อมคะแนน → เลือกคะแนนสูงสุดที่ยังไม่เคยทำ ──
 let topicPick = null
 let analysis = null
 let topicPage = null // เพจที่ทำคลิปนี้ให้ — เลือกก่อนคิดหัวข้อ
@@ -85,11 +110,17 @@ if (autoTopic) {
   analysis = pickMode({ page: topicPage?.key })
   const insights = analysis.mode === 'guided' ? insightsText('topics', { page: topicPage?.key }) : ''
   for (const t of useLines(analysisUse({ topicMode: analysis.mode, page: topicPage }), 'topics')) console.log(`   ${t}`)
-  console.log('   ChatGPT กำลังเสนอหัวข้อและให้คะแนน…')
+  console.log('   ' + writer.label + ' กำลังเสนอหัวข้อและให้คะแนน…')
   let topics = []
   for (let attempt = 1; attempt <= 3 && !topics.length; attempt++) {
-    const result = await promptChatGPT(scoredTopicsPrompt(config, { avoid: done, seen, insights }), 'คิดหัวข้อ + ให้คะแนน', { timeoutMs: 20 * 60_000 })
-      .then((text) => ({ text }), (err) => ({ error: err }))
+    const result = await runPrompt({
+      agent: writer.agent, kind: 'prompt', label: 'คิดหัวข้อ + ให้คะแนน',
+      payload: { prompt: scoredTopicsPrompt(config, { avoid: done, seen, insights }), newChat: true }, timeoutMs: 20 * 60_000,
+    }).catch((err) => ({ error: err }))
+    if (writer.agent !== 'chatgpt' && result?.error) {
+      console.error('❌ หยุดที่แผนกคิดหัวข้อ — ' + result.error.message)
+      process.exit(2)
+    }
     const doneSlugs = new Set(done.map(slugify))
     const parsed = parseScoredTopics(result?.text ?? '').filter((t) => !doneSlugs.has(slugify(t.title)))
     // เลือกแนวไว้ → ใช้เฉพาะหัวข้อในแนวนั้น ChatGPT ออกนอกแนวได้ (เลือกศาสนาแต่ได้อวกาศ — ลูกค้าแจ้ง 6 ธ.ค. 2026)
@@ -101,7 +132,7 @@ if (autoTopic) {
     }
   }
   if (!topics.length) {
-    console.error(`\n❌ หยุดที่แผนกคิดหัวข้อ — ChatGPT ไม่ได้ส่งตารางหัวข้อที่อ่านได้${config.script.genre && config.script.genre !== 'mix' ? `ในแนว "${config.script.genre}"` : ''}`)
+    console.error(`\n❌ หยุดที่แผนกคิดหัวข้อ — ${writer.label} ไม่ได้ส่งตารางหัวข้อที่อ่านได้${config.script.genre && config.script.genre !== 'mix' ? `ในแนว "${config.script.genre}"` : ''}`)
     process.exit(2)
   }
   for (const t of topics) console.log(`   ${String(t.score).padStart(3)} คะแนน · ${t.title}${t.why ? ` — ${t.why}` : ''}`)
@@ -176,7 +207,8 @@ function restartProject(from) {
 const stateFile = join(projectDir(slug), 'autopilot.json')
 writeFileSync(join(ROOT, 'projects', '_autopilot_last.json'), JSON.stringify({ slug, title, language: config.script.language, minutes: config.script.targetMinutes, at: Date.now() }, null, 2))
 const previous = existsSync(stateFile) ? JSON.parse(readFileSync(stateFile, 'utf8')) : null
-const state = {
+state = {
+  writer: writer.id,
   title,
   slug,
   status: 'running',
@@ -266,74 +298,23 @@ const lastLine = (text) =>
 const CHATGPT_DOWN_WAITS = [30, 60, 120, 240, 360]
 const waitText = (s) => (s < 60 ? `${s} วิ` : `${s / 60} นาที`)
 
-/**
- * ChatGPT แจ้งเกินโควตา → ถามแท็บ Gemini เว็บแทนจนจบคลิปนี้ (ผู้ใช้ 29 พ.ย. 2026: "เจอลิมิต ให้สลับเป็น gemini เลย")
- * ใช้ได้เฉพาะคำถามที่เริ่มแชตใหม่ — แชตต่อเนื่องของ ChatGPT ไม่มีใน Gemini
- * Gemini เว็บล้มด้วย → ไม่สลับอีก ส่ง error ของ ChatGPT ให้ผู้เรียกตามเดิม
- * var ไม่มีค่าเริ่มต้น (undefined = false) — ขั้นคิดหัวข้อเรียก promptChatGPT ก่อนถึงบรรทัดนี้:
- * let ยังใช้ไม่ได้ (TDZ) และถ้าใส่ = false ไว้ บรรทัดนี้จะล้างค่าที่ขั้นคิดหัวข้อตั้งไว้
- */
-var chatgptLimited // eslint-disable-line no-var
-var geminiFallbackDown // eslint-disable-line no-var
-
-async function promptChatGPT(prompt, label, { newChat = true, attachments, timeoutMs }) {
-  const canSwitch = newChat && !geminiFallbackDown
-  if (chatgptLimited && canSwitch) return askGeminiInstead(prompt, label, { attachments, timeoutMs })
-  try {
-    const result = await runJob({ agent: 'chatgpt', kind: 'prompt', payload: { prompt, newChat, ...(attachments?.length && { attachments }) }, timeoutMs, label })
-    return result?.text ?? ''
-  } catch (err) {
-    if (!/เกินโควตา/.test(err.message) || !canSwitch) throw err
-    chatgptLimited = true
-    console.warn(`   ${label}: ${err.message} — สลับไปใช้แท็บ Gemini เว็บแทนจนจบคลิปนี้`)
-    return askGeminiInstead(prompt, label, { attachments, timeoutMs }).catch((geminiErr) => {
-      geminiFallbackDown = true
-      throw new Error(`${err.message} · Gemini เว็บแทนไม่ได้: ${geminiErr.message}`)
-    })
-  }
+async function promptChatGPT(prompt, label, { attachments, timeoutMs }) {
+  const result = await runPrompt({ agent: 'chatgpt', kind: 'prompt', label, payload: { prompt, newChat: true, ...(attachments?.length && { attachments }) }, timeoutMs })
+  return result?.text ?? ''
 }
 
-async function askGeminiInstead(prompt, label, { attachments, timeoutMs }) {
-  if (attachments?.length) console.warn(`   ${label}: Gemini เว็บแนบรูปไม่ได้ — ส่งเฉพาะข้อความ`)
-  return geminiWeb().ask(prompt, { label: `${label} (Gemini แทน ChatGPT)`, ...(timeoutMs && { timeoutMs }) })
-}
-
-/** แท็บ gemini.google.com ผ่านส่วนขยาย (ตัวขับเดียวกับตำนานจีน) — ต้องล็อกอิน Google ใน Chrome โปรไฟล์นี้ */
-function geminiWeb() {
-  return {
-    name: 'Gemini เว็บ',
-    async ask(prompt, { label = 'Gemini เว็บ', timeoutMs = 25 * 60_000 } = {}) {
-      let lastError
-      // ลองใหม่เมื่อหน้าเว็บค้าง/ตอบไม่สำเร็จชั่วคราว · ติดโควตาหรือยังไม่ล็อกอิน ลองซ้ำไม่ช่วย
-      for (let attempt = 1; attempt <= 2; attempt++) {
-        try {
-          const result = await runJob({ agent: 'gemini', kind: 'prompt', label, payload: { prompt, newChat: true }, timeoutMs })
-          if (result?.text?.trim()) return result.text
-          lastError = new Error('Gemini เว็บตอบกลับว่าง')
-        } catch (err) {
-          lastError = err
-        }
-        if (/โควตา|ลงชื่อเข้าใช้/.test(lastError.message)) break
-        await new Promise((r) => setTimeout(r, 30_000))
-      }
-      throw lastError
-    },
-  }
-}
-
-/** ถาม ChatGPT ผ่านคิวของ bridge — ลองใหม่เมื่อหน้าเว็บค้างหรือ ChatGPT ตอบไม่ได้ */
 async function askChatGPT(prompt, label, { tries = 3, attachments, timeoutMs = 40 * 60_000 } = {}) {
   prompt = applyAiInstructions(prompt, config.script.aiInstructions)
   let lastError
   for (let attempt = 1; ; attempt++) {
     try {
-      const text = await promptChatGPT(prompt, label, { newChat: true, attachments, timeoutMs })
+      const text = await promptChatGPT(prompt, label, { attachments, timeoutMs })
       if (text.trim()) return text
       lastError = new Error('ChatGPT ตอบกลับว่าง')
     } catch (err) {
       lastError = err
     }
-    if (/เกินโควตา/.test(lastError.message)) break
+    if (switchedToWeb || /เกินโควตา/.test(lastError.message)) break
     const down = /ChatGPT ตอบไม่สำเร็จ/.test(lastError.message)
     const max = down ? Math.max(tries, CHATGPT_DOWN_WAITS.length + 1) : tries
     if (attempt >= max) break
@@ -350,6 +331,14 @@ function setAsideScript(file) {
 }
 
 // ── แผนก 1: เขียนบท ──
+// งานกำกับภาพและคำโพสต์ยังใช้ askChatGPT โดยตรง
+async function askScriptWriter(prompt, label) {
+  if (writer.agent === 'chatgpt') return askChatGPT(prompt, label)
+  const result = await runPrompt({ agent: writer.agent, kind: 'prompt', payload: { prompt: applyAiInstructions(prompt, config.script.aiInstructions), newChat: true }, label, timeoutMs: 25 * 60_000 })
+  if (!result?.text?.trim()) throw new Error(writer.label + ' ไม่ได้ส่งบทกลับมา')
+  return result.text
+}
+
 async function scriptDepartment() {
   const existing = loadScript(config, title)
   if (existing?.manual && existing.script.trim()) return dept('script', { status: 'done', detail: 'ใช้บทที่ผู้ใช้บันทึกไว้ โดยไม่เขียนบทใหม่' })
@@ -367,8 +356,8 @@ async function scriptDepartment() {
   for (const t of useLines(state.analysis, 'script')) console.log(`   ${t}`)
   let feedback = ''
   for (let attempt = 1; attempt <= 3; attempt++) {
-    dept('script', { status: 'working', attempts: attempt, expectSec: 150 + config.script.targetMinutes * 20, detail: `ChatGPT กำลังเขียนบท (${lengthLabel(config.script.targetMinutes)})` })
-    const text = await askChatGPT(scriptPrompt(config, title) + feedback, `เขียนบท "${title}"`)
+    dept('script', { status: 'working', attempts: attempt, expectSec: 150 + config.script.targetMinutes * 20, detail: `${writer.label} กำลังเขียนบท (${lengthLabel(config.script.targetMinutes)})` })
+    const text = await askScriptWriter(scriptPrompt(config, title) + feedback, `เขียนบท "${title}"`)
     // จบด้วยสระหน้า (เ แ โ ใ ไ) = ขาดกลางคำแน่นอน (ไม่มีคำไทยจบแบบนี้) → ขอใหม่ ไม่งั้นเสียงท้ายคลิปขาด
     if (/[เแโใไ]\s*$/.test(text.trim()) && attempt < 3) {
       console.warn(`   บทที่ได้ขาดกลางคำ ("…${text.trim().slice(-12)}") — ขอเขียนใหม่`)
@@ -383,7 +372,7 @@ async function scriptDepartment() {
     }
     if (attempt === 3) {
       setAsideScript(saved.file)
-      throw new Error(`ChatGPT เขียนบทยาว ${lengthLabel(saved.minutes)} ห่างจากเป้า ${lengthLabel(saved.target)}เกินไป 3 รอบ — ลองกดทำคลิปอัตโนมัติอีกครั้ง หรือเพิ่มความยาวเป้าหมาย`)
+      throw new Error(`${writer.label} เขียนบทยาว ${lengthLabel(saved.minutes)} ห่างจากเป้า ${lengthLabel(saved.target)}เกินไป 3 รอบ — ลองกดทำคลิปอัตโนมัติอีกครั้ง หรือเพิ่มความยาวเป้าหมาย`)
     }
     const words = Math.round(saved.target * config.script.wordsPerMinute)
     feedback = `\n\n⚠️ รอบก่อนบทยาวประมาณ ${lengthLabel(saved.minutes)} แต่เป้าคือ ${lengthLabel(saved.target)} — เขียนใหม่ให้${ratio > 1 ? 'สั้นลง' : 'ยาวขึ้น'} รวมประมาณ ${words} ${config.script.language === 'th' ? 'คำ' : 'words'} เท่านั้น`

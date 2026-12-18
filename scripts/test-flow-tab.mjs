@@ -20,7 +20,7 @@ const test = async (name, fn) => {
 }
 
 /** chrome จำลอง: tabs = [{ id, windowId, url, incognito }] · windows = [{ id, incognito }] · focused = id หน้าต่างล่าสุด */
-function makeChrome({ tabs, windows, focused, redirects, pages = null }) {
+function makeChrome({ tabs, windows, focused, redirects, pages = null, session = {} }) {
   const calls = []
   const rec = (name, value) => (...args) => {
     calls.push([name, ...args])
@@ -37,7 +37,7 @@ function makeChrome({ tabs, windows, focused, redirects, pages = null }) {
     notifications: { onClicked: event() },
     storage: {
       local: { get: async () => ({}), set: rec('storage.local.set') },
-      session: { get: async () => ({}), set: rec('storage.session.set') },
+      session: { get: async key => ({ [key]: session[key] }), set: rec('storage.session.set', values => Object.assign(session, values)) },
     },
     sidePanel: { setPanelBehavior: async () => {}, setOptions: rec('sidePanel.setOptions'), open: async () => {} },
     tabs: {
@@ -60,6 +60,7 @@ function makeChrome({ tabs, windows, focused, redirects, pages = null }) {
       onUpdated,
     },
     windows: {
+      update: rec('windows.update'),
       create: rec('windows.create', { id: 999 }),
       getAll: rec('windows.getAll', () => windows),
       getLastFocused: rec('windows.getLastFocused', () => windows.find((w) => w.id === focused) ?? null),
@@ -81,7 +82,7 @@ function makeChrome({ tabs, windows, focused, redirects, pages = null }) {
 
 function loadBackground(env) {
   const { chrome, calls } = makeChrome(env)
-  const ctx = vm.createContext({ ...tabClaim, chrome, console: { log() {}, warn() {} }, setTimeout, clearTimeout, setInterval: (...a) => setInterval(...a).unref(), clearInterval, queueMicrotask, URL, fetch: async () => ({ ok: false, status: 500 }) })
+  const ctx = vm.createContext({ ...tabClaim, createTabClaims: opts => tabClaim.createTabClaims({ ...opts, settleMs: 2 }), chrome, console: { log() {}, warn() {} }, setTimeout: (fn, ms) => setTimeout(fn, Math.min(ms, 5)), clearTimeout, setInterval: (...a) => setInterval(...a).unref(), clearInterval, queueMicrotask, URL, fetch: async () => ({ ok: false, status: 500 }) })
   vm.runInContext(bgSource.replace(/^import \{[^\n]+\} from '\.\/tab-claim\.js'\r?\n/m, ''), ctx)
   return { ctx, calls }
 }
@@ -185,19 +186,68 @@ await test('project เดิมเปิดได้ปกติ → ไม่�
   assert.deepEqual(loads(calls), ['https://flow.google.com/project/abc?hl=en'])
 })
 
-await test('แท็บ ChatGPT ที่ระบบอื่นในโปรไฟล์เดียวกันถืออยู่ → เปิดแท็บของตัวเองแทน ไม่ส่ง prompt ลงแท็บนั้น', async () => {
+await test('แท็บเดียวมีแอปอื่นใช้งาน → รอแล้วแจ้งเตือน ไม่แย่งและไม่เปิดซ้ำ', async () => {
   const other = new Map([['__autoBridgeTabOwner', JSON.stringify({ id: 'dhamma-ext', at: Date.now() })]])
   const tabs = [{ id: 5, windowId: 1, url: 'https://chatgpt.com/' }]
-  const pages = { 5: other }
-  const { ctx, calls } = loadBackground({ tabs, windows: [{ id: 1 }], focused: 1, pages })
-  const tab = await ctx.ensureTab('chatgpt')
-  assert.equal(tab.id, 99)
-  assert.ok(names(calls).includes('tabs.create'))
-  assert.equal(JSON.parse(pages[99].get('__autoBridgeTabOwner')).id, 'this-ext')
-  assert.equal(JSON.parse(other.get('__autoBridgeTabOwner')).id, 'dhamma-ext', 'ห้ามทับป้ายของระบบอื่น')
-  ctx.releaseTab('chatgpt')
-  await new Promise((r) => setTimeout(r, 20))
-  assert.equal(pages[99].get('__autoBridgeTabOwner'), undefined, 'งานจบแล้วต้องถอดป้าย')
+  const { ctx, calls } = loadBackground({ tabs, pages: { 5: other } })
+  await assert.rejects(ctx.ensureTab('chatgpt'), /แอปอื่น/)
+  assert.ok(!names(calls).includes('tabs.create'))
+  assert.ok(!names(calls).includes('tabs.update'))
+  assert.equal(JSON.parse(other.get('__autoBridgeTabOwner')).id, 'dhamma-ext')
+})
+
+await test('Gemini ของแอปอื่นถูกปล่อยระหว่างรอ → ใช้แท็บเดิม', async () => {
+  const other = new Map([['__autoBridgeTabOwner', JSON.stringify({ id: 'another', at: Date.now() })]])
+  const tabs = [{ id: 11, windowId: 1, url: 'https://gemini.google.com/app' }]
+  const { ctx, calls } = loadBackground({ tabs, pages: { 11: other } })
+  setTimeout(() => other.clear(), 12)
+  assert.equal((await ctx.ensureTab('gemini')).id, 11)
+  assert.ok(!names(calls).includes('tabs.create'))
+  await ctx.releaseTab('gemini')
+})
+
+for (const [agent, url, home, key] of [
+  ['gemini', 'https://gemini.google.com/app/chat123', 'https://gemini.google.com/app', 'geminiTabId'],
+  ['gemini', 'https://gemini.google.com/u/2/app/chat123', 'https://gemini.google.com/u/2/app', 'geminiTabId'],
+  ['chatgpt', 'https://chatgpt.com/c/123', 'https://chatgpt.com/', 'chatTabId'],
+  ['chatgpt', 'https://chat.openai.com/', 'https://chatgpt.com/', 'chatTabId'],
+  ['flow', 'https://flow.google.com/u/1/project/abc', 'https://flow.google.com/u/1/?hl=en', 'flowTabId'],
+  ['flow', 'https://labs.google/fx/th/tools/flow/project/abc', 'https://flow.google.com/?hl=en', 'flowTabId'],
+]) {
+  await test('แผงข้างและคิวใช้แท็บที่เปิดเองแม้อยู่คนละหน้าต่าง ' + url, async () => {
+    const tabs = [{ id: 5, windowId: 1, url: 'https://example.org/' }, { id: 8, windowId: 2, url }]
+    const session = { [key]: 5 }
+    const { ctx, calls } = loadBackground({ tabs, windows: [{ id: 1 }, { id: 2 }], focused: 1, pages: {}, session })
+    assert.equal((await ctx.panelTab(agent, 'prepare')).id, 8)
+    assert.equal(session[key], 8)
+    assert.equal(tabs[0].url, 'https://example.org/')
+    assert.equal(tabs[1].url, home)
+    await ctx.panelTab(agent, 'release')
+    assert.equal((await ctx.panelTab(agent, 'focus')).id, 8)
+    await ctx.handleJob({ id: 'j8', agent, kind: agent === 'flow' ? 'generate-images' : 'prompt', payload: {} })
+    assert.equal(calls.find(c => c[0] === 'tabs.sendMessage')[1], 8)
+    assert.ok(!names(calls).includes('tabs.create'))
+    assert.deepEqual(loads(calls), [home], 'ไม่โหลดหน้าแรกซ้ำเมื่อเปิดอยู่แล้ว')
+    await ctx.releaseTab(agent)
+  })
+}
+
+await test('คำขอซ้อนกันขณะไม่มีแท็บ → สร้าง Gemini แค่หนึ่งแท็บ', async () => {
+  const { ctx, calls } = loadBackground({ tabs: [], windows: [{ id: 1 }], pages: {} })
+  const results = await Promise.all([ctx.pickTab('gemini'), ctx.pickTab('gemini'), ctx.panelTab('gemini', 'focus')])
+  assert.deepEqual(results.map(t => t.id), [99, 99, 99])
+  assert.equal(names(calls).filter(n => n === 'tabs.create').length, 1)
+  assert.equal(args(calls, 'tabs.create')[0].url, 'https://gemini.google.com/app')
+})
+
+await test('ใช้แท็บที่กำลังโหลด ไม่ใช้แท็บที่กำลังเปลี่ยนไปเว็บอื่น', async () => {
+  const tabs = [
+    { id: 1, url: 'https://chatgpt.com/', pendingUrl: 'https://example.org/' },
+    { id: 2, url: '', pendingUrl: 'https://chatgpt.com/' },
+  ]
+  const { ctx, calls } = loadBackground({ tabs, pages: {}, session: { chatTabId: 1 } })
+  assert.equal((await ctx.pickTab('chatgpt')).id, 2)
+  assert.ok(!names(calls).includes('tabs.create'))
 })
 
 await test('แท็บ ChatGPT ว่าง → ใช้แท็บเดิม ติดป้ายของเรา ไม่เปิดแท็บใหม่', async () => {

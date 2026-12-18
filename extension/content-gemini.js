@@ -17,6 +17,7 @@ globalThis.__cartoon_content_gemini = true
 const { pressEnter, toBridge, heartbeat } = bridgeHelpers
 
 let stopped = false
+let running = false
 const guard = () => {
   if (stopped) throw new Error('หยุดแล้ว')
 }
@@ -107,9 +108,14 @@ function splitForInput(prompt, max = MAX_INPUT) {
   return { text: 'ไฟล์แนบคือคำสั่งงานฉบับเต็ม อ่านทั้งไฟล์แล้วทำตามคำสั่งท้ายไฟล์ ตอบเป็นข้อความในแชตตามข้อกำหนดในไฟล์ ห้ามสรุปไฟล์', file: prompt }
 }
 
-async function fillPrompt(prompt) {
+async function fillPrompt(prompt, images) {
   const ed = await waitFor(editor, { label: 'ช่องพิมพ์ของ Gemini', timeout: 30_000 })
   await clearComposer(ed)
+  if (images?.length) {
+    const before = attachments()
+    bridgeHelpers.pasteFiles(ed, images)
+    await waitFor(() => attachments() >= before + images.length, { timeout: 30_000, label: 'Gemini รับรูปตัวละคร' })
+  }
   const { text, file } = splitForInput(prompt)
   if (file) {
     const before = attachments()
@@ -140,12 +146,11 @@ async function startNewChat() {
 /** สภาพหน้าตอนพัง — ผู้ดูแลมองไม่เห็นจอเครื่องผลิต ต้องรู้จากข้อความ error */
 /**
  * ยังไม่ได้ลงชื่อเข้าใช้ — เครื่องผลิต 21 พ.ย. 2026: เปิด /app แล้วถูกพาไปหน้าแรก gemini.google.com/ (หน้าแนะนำ ไม่มีช่องพิมพ์)
- * ข้อความ error ต้องมีคำว่า "ลงชื่อเข้าใช้" — autopilot ใช้คำนี้ตัดสินว่าไม่ต้องลองซ้ำ สลับไป ChatGPT ทันที
  */
 const NOT_SIGNED_IN = 'Gemini ยังไม่ได้ลงชื่อเข้าใช้ — เปิด gemini.google.com ใน Chrome ที่รันโปรแกรมแล้วลงชื่อเข้าใช้บัญชี Google ก่อน'
 function signedOut() {
   if (/accounts\.google\.com/.test(location.host) || document.querySelector('a[href*="ServiceLogin"]')) return true
-  if (!location.pathname.startsWith('/app') && !document.querySelector('rich-textarea')) return true
+  if (!/^\/(?:u\/\d+\/)?app(?:\/|$)/.test(location.pathname) && !document.querySelector('rich-textarea')) return true
   return [...document.querySelectorAll('a, button')].some((b) => /^(sign in|ลงชื่อเข้าใช้)$/i.test((b.textContent || '').trim()) && b.offsetParent)
 }
 
@@ -155,13 +160,14 @@ function pageState() {
   return `${why} [${location.host}${location.pathname} · คำตอบเดิม ${responses().length} · ช่องพิมพ์ rich-textarea ${document.querySelectorAll('rich-textarea').length} · contenteditable ${editable} · "${document.title.slice(0, 40)}"]`
 }
 
-async function runPrompt(prompt, { newChat = true } = {}) {
+async function runPrompt(prompt, { newChat = true, attachments: images } = {}) {
   // หน้าโหลดเสร็จแล้วยังไม่ล็อกอิน → บอกเลย ไม่ต้องรอหาช่องพิมพ์ 40 วิ
   if (await waitFor(() => editor() || (document.readyState === 'complete' && signedOut() && document.querySelector('a, button')), { timeout: 20_000, label: 'หน้า Gemini' }).then(() => !editor() && signedOut(), () => signedOut())) {
     throw new Error(NOT_SIGNED_IN)
   }
+  if (signedOut()) throw new Error(NOT_SIGNED_IN)
   if (newChat) await startNewChat()
-  await fillPrompt(prompt)
+  await fillPrompt(prompt, images)
   await waitFor(() => sendButton() && !sendButton().disabled && sendButton().getAttribute('aria-disabled') !== 'true', { timeout: 60_000, label: 'ปุ่มส่งของ Gemini พร้อม' }).catch(() => null)
   guard()
   await sleep(500)
@@ -172,6 +178,7 @@ async function runPrompt(prompt, { newChat = true } = {}) {
   const started = () => stopButton() || newResponses().length || queries().some((q) => !oldQueries.has(q))
   let sent = false
   for (let attempt = 0; attempt < 3 && !sent; attempt++) {
+    guard()
     const btn = sendButton()
     if (btn && attempt !== 1) btn.click()
     else await pressEnter(editor())
@@ -205,17 +212,20 @@ async function runPrompt(prompt, { newChat = true } = {}) {
 
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg.type === 'PING') {
-    sendResponse({ ok: true, loggedIn: editor() ? true : null, url: location.href })
+    sendResponse({ ok: true, loggedIn: signedOut() ? false : editor() ? true : null, url: location.href })
     return
   }
   if (msg.type === 'STOP') {
-    stopped = true
-    stopButton()?.click()
+    if (running) {
+      stopped = true
+      stopButton()?.click()
+    }
     sendResponse({ ok: true })
     return
   }
   if (msg.type !== 'RUN_JOB') return
   const { job } = msg
+  running = true
   stopped = false
   ;(async () => {
     const stopBeat = heartbeat(job.id, () => {
@@ -231,6 +241,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       await toBridge('ERROR', { id: job.id, message: String(err.message) }).catch(() => {})
       sendResponse({ ok: true, reported: true })
     } finally {
+      running = false
       stopBeat()
     }
   })()

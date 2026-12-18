@@ -707,3 +707,32 @@ main .topDock .haltBar[data-halted='false'] .haltButton { width: auto; min-heigh
 .topDock .haltBar[data-halted='true']:is(:hover, :focus-within) #haltSub { display: block; }
 main .topDock .haltBar[data-halted='true'] .haltButton { flex: none; width: auto; min-height: 30px; padding: 4px 12px; font-size: 12.5px; border-radius: 8px; }
 @media (max-width: 380px) { .topDock .haltBar[data-halted='true'] { flex-wrap: nowrap; } main .topDock .haltBar[data-halted='true'] .haltButton { width: auto; } }
+
+/* ผู้เขียนหัวข้อและบท */
+.writerSwitch { margin: 0 0 14px; padding: 10px; border-radius: 12px; border: 1.5px solid color-mix(in srgb, var(--setting-color) 45%, var(--line)); background: color-mix(in srgb, var(--setting-pick) 55%, var(--panel)); }
+.writerSwitchLabel { font-size: 12px; font-weight: 700; letter-spacing: .02em; color: var(--setting-color); margin: 0 0 8px; }
+.writerCards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 100px), 1fr)); gap: 6px; }
+main .writerCard {
+  --card: #2a7336; --card-ink: #fff;
+  position: relative; display: flex; flex-direction: column; align-items: flex-start; gap: 2px;
+  min-height: 78px; padding: 9px 10px; text-align: left; cursor: pointer;
+  border: 1.5px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--ink);
+  transition: background-color .2s ease, border-color .2s ease, box-shadow .2s ease, transform .1s ease;
+}
+#writerKeyRow { margin-top: 8px; font-size: 12px; }
+#writerGeminiKey { min-width: 0; flex: 1; }
+main .writerCard[data-value='gemini'] { --card: #6741d9; }
+main .writerCard[data-value='gemini-web'] { --card: #3b5bdb; }
+main .writerCard:hover:not([aria-pressed='true']) { border-color: var(--card); background: color-mix(in srgb, var(--card) 8%, var(--panel)); }
+main .writerCard:active { transform: scale(.98); }
+main .writerCard:focus-visible { outline: 2px solid var(--card); outline-offset: 2px; }
+.writerIcon { font-size: 20px; line-height: 1; margin-bottom: 2px; }
+.writerCard strong { font-size: 14px; font-weight: 800; line-height: 1.2; }
+.writerCard small { font-size: 11.5px; line-height: 1.3; opacity: .75; }
+main .writerCard[aria-pressed='true'] { background: var(--card); border-color: var(--card); color: var(--card-ink); box-shadow: 0 2px 10px color-mix(in srgb, var(--card) 35%, transparent); }
+main .writerCard[aria-pressed='true'] small { opacity: .9; }
+.writerStatus { margin: 8px 0 0; font-size: 12px; line-height: 1.5; }
+main .writerCard[aria-pressed='true']::after {
+  content: '✓'; position: absolute; top: 8px; right: 8px; width: 18px; line-height: 18px;
+  text-align: center; font-size: 13px; font-weight: 800; border-radius: 50%; color: var(--card); background: white;
+}

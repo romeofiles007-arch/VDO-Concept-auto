@@ -142,7 +142,7 @@ function writer(ask) {
   const ctx = vm.createContext({ S, busy: false, workBusy: () => false, clip: { engage: 'on' }, WORDS_PER_MINUTE: 150,
     $: id => { if (!elements.has(id)) elements.set(id, { value: '1' }); return elements.get(id) },
     selfMode: () => false, readLength: () => 1, resolveMood: () => 'normal', resolveScare: () => 'normal', paceOf: storyPrompts.paceOf ?? (() => 'normal'),
-    scriptPrompt: () => '', blueprint: async () => '', askChatGPT: ask, cleanScript,
+    scriptPrompt: () => '', blueprint: async () => '', askWriter: ask, selectedWriter: () => ({ label: 'Gemini เว็บ' }), cleanScript,
     withBusy: async (_id, _message, fn) => fn(), parseReadingsBlock: () => ({ readings: {} }),
     scriptEditor: { reload: () => reloads.push(S.script) }, save: async () => {}, render: () => {},
     setStatus: (...args) => statuses.push(args), failStatus: (...args) => statuses.push(args)

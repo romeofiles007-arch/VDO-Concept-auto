@@ -4,7 +4,7 @@ import { createScriptEditor } from './script-editor.js'
 /**
  * แผงข้างของ Chrome — สั่ง ChatGPT ตรงๆ จากแผงนี้ ไม่ต้องติดตั้งหรือเปิดโปรแกรมอะไรเพิ่ม
  *
- *   1 หัวข้อ + 2 บทพากย์  → คุยกับแท็บ ChatGPT โดยตรง เก็บผลใน storage ของ extension
+ *   1 หัวข้อ + 2 บทพากย์  → คุยกับ ChatGPT หรือ Gemini เว็บ เก็บผลใน storage ของ extension
  *   3–7 เสียง ภาพ วิดีโอ   → ต้องใช้โปรแกรมในเครื่อง (native host เปิดให้) แล้วแสดงในแผงนี้
  *
  * prompt ใช้ชุดเดียวกับ pipeline/ (extension/prompts.js) ผลจึงเหมือนรันจาก terminal
@@ -16,7 +16,7 @@ import { initIcons, setIconLabel } from './icons.js'
 import { portrait, DEPARTMENTS, HANDOFF, AGENT_WORD, elapsed, SEA_ASSETS } from './agents.js'
 import { initPosting } from './posting.js'
 import { modeFields, scheduleFromMode, scheduleCopy, nextProductionLabel } from './production-schedule.js'
-import { createTabClaims } from './tab-claim.js'
+import { chatQuotaReached, writerOf } from './writer.js'
 
 initIcons()
 
@@ -88,49 +88,61 @@ async function blueprint() {
   return blueprintText
 }
 
-function waitTabLoaded(tabId) {
-  return new Promise((resolve) => {
-    const done = () => {
-      chrome.tabs.onUpdated.removeListener(listener)
-      clearTimeout(timer)
-      resolve()
+// ทั้งแผงข้างและงานอัตโนมัติค้นหา/เปิดแท็บผ่าน service worker ตัวเดียวกัน
+async function serviceTab(agent, action = 'prepare') {
+  const result = await chrome.runtime.sendMessage({ type: 'SERVICE_TAB', agent, action })
+  if (!result?.ok) throw new Error(result?.error || 'ติดต่อส่วนขยายไม่ได้')
+  return result.tab
+}
+
+const releaseServiceTab = agent => serviceTab(agent, 'release').catch(() => {})
+
+const selectedWriter = () => writerOf(clip?.writer)
+let writerRequest = null
+let fallbackActive = false
+
+// Gemini ใช้คิวเดียวกับงานอัตโนมัติ เพื่อไม่ให้สองงานโหลดแท็บเดียวกันทับกัน
+async function askWriter(prompt) {
+  const writer = selectedWriter()
+  if (writer.agent === 'chatgpt') return askChatGPT(prompt)
+  if (writer.agent === 'gemini-api' && !clip?.writerHasKey) throw new Error('ใส่ Gemini API key ในเมนูหัวข้อและบทก่อน')
+  return askGemini(writer, applyAiInstructions(prompt, await aiNotes.flush()))
+}
+
+async function askGemini(writer, prompt, attachments) {
+  stopIfRequested()
+  const controller = new AbortController()
+  writerRequest = controller
+  let app, id
+  try {
+    app = await localApp()
+    controller.signal.throwIfAborted()
+    const job = await api(app, '/enqueue', { agent: writer.agent, kind: 'prompt', payload: { prompt, newChat: true, attachments } })
+    id = job.id
+    chrome.runtime.sendMessage({ type: 'WAKE' }).catch(() => {})
+    const deadline = Date.now() + 25 * 60_000
+    while (Date.now() < deadline) {
+      controller.signal.throwIfAborted()
+      const result = await api(app, '/status?id=' + encodeURIComponent(id))
+      if (result.status === 'error') throw new Error(result.error || 'Gemini ตอบไม่สำเร็จ')
+      if (result.status === 'done') {
+        id = null
+        if (!result.result?.text?.trim()) throw new Error('Gemini ไม่ได้ส่งคำตอบกลับมา')
+        return result.result.text
+      }
+      await new Promise((resolve) => setTimeout(resolve, 1000))
     }
-    const listener = (id, info) => id === tabId && info.status === 'complete' && done()
-    const timer = setTimeout(done, 30_000)
-    chrome.tabs.onUpdated.addListener(listener)
-  })
-}
-
-/**
- * แท็บ ChatGPT ของแผงนี้โดยเฉพาะ — ไม่ยืมแท็บที่ผู้ใช้คุยค้างอยู่ เพราะต้องโหลดหน้าใหม่ทุกครั้ง
- * การโหลด chatgpt.com/ ใหม่ = เริ่มแชตใหม่ ไม่ต้องหาปุ่ม New chat ซึ่ง selector เปลี่ยนบ่อย
- */
-/**
- * แท็บเว็บที่ใช้ร่วมกับ background — แท็บที่จำไว้ > แท็บที่เปิดอยู่แล้ว > เปิดใหม่ (มีไม่มีจริงๆ เท่านั้น)
- * ไม่ต้องเปิดแท็บ ChatGPT/Flow เพิ่มทุกครั้งที่สั่งงาน
- */
-// แท็บที่ระบบอื่นในโปรไฟล์ Chrome เดียวกันถือป้ายอยู่ (ดู tab-claim.js) → ไม่ยืม เปิดแท็บของตัวเองแทน
-const claims = createTabClaims({ scripting: chrome.scripting, id: chrome.runtime.id, name: chrome.runtime.getManifest().name })
-async function reuseTab(key, patterns) {
-  const { [key]: savedId } = await chrome.storage.session.get(key)
-  const saved = savedId ? await chrome.tabs.get(savedId).catch(() => null) : null
-  if (saved && (await claims.free([saved])).length) return saved
-  const tabs = await claims.free(await chrome.tabs.query({ url: patterns }))
-  const tab = tabs.find((t) => !t.discarded) ?? tabs[0] ?? null
-  if (tab) await chrome.storage.session.set({ [key]: tab.id })
-  return tab
-}
-
-async function freshChatTab() {
-  let tab = await reuseTab('chatTabId', ['https://chatgpt.com/*', 'https://chat.openai.com/*'])
-  if (tab) await chrome.tabs.update(tab.id, { url: CHATGPT_URL })
-  else {
-    tab = await chrome.tabs.create({ url: CHATGPT_URL, active: false })
-    await chrome.storage.session.set({ chatTabId: tab.id })
+    throw new Error('รอคำตอบจาก Gemini เกิน 25 นาที')
+  } finally {
+    if (writerRequest === controller) writerRequest = null
+    if (id) await api(app, '/cancel', { id, reason: 'หยุดรอคำตอบจาก Gemini' }).catch(() => {})
   }
-  await waitTabLoaded(tab.id)
-  await new Promise((r) => setTimeout(r, 2500)) // หน้า SPA render ช่องพิมพ์ต่ออีกนิด
-  return tab.id
+}
+
+async function stopWriting(keys) {
+  writerRequest?.abort()
+  const tabs = await chrome.storage.session.get(keys).catch(() => ({}))
+  await Promise.all(Object.values(tabs).filter(Boolean).map((id) => chrome.tabs.sendMessage(id, { type: 'STOP' }).catch(() => {})))
 }
 
 async function askChatGPT(prompt, attachments) {
@@ -139,26 +151,22 @@ async function askChatGPT(prompt, attachments) {
   await chrome.storage.session.set({ chatAskUntil: Date.now() + 20 * 60_000 })
   try {
     return await askChatGPTNow(prompt, attachments)
+  } catch (err) {
+    if (stopRequested || !chatQuotaReached(err.message)) throw err
+    fallbackActive = true
+    return await askGemini(writerOf('gemini-web'), prompt, attachments)
   } finally {
+    fallbackActive = false
     await chrome.storage.session.set({ chatAskUntil: 0 }).catch(() => {})
   }
 }
 
 async function askChatGPTNow(prompt, attachments) {
-  let tabId = await freshChatTab()
-  // ติดป้ายระหว่างถาม — ระบบอื่นในโปรไฟล์เดียวกันจะไม่ส่ง prompt ลงแท็บนี้ · ถูกแย่งพร้อมกันพอดี → เปิดแท็บใหม่ของตัวเอง
-  if (!(await claims.claim(tabId))) {
-    const tab = await chrome.tabs.create({ url: CHATGPT_URL, active: false })
-    await chrome.storage.session.set({ chatTabId: tab.id })
-    await waitTabLoaded(tab.id)
-    await new Promise((r) => setTimeout(r, 2500))
-    tabId = tab.id
-    await claims.claim(tabId)
-  }
+  const tab = await serviceTab('chatgpt')
   try {
-    return await askOnTab(tabId, prompt, attachments)
+    return await askOnTab(tab.id, prompt, attachments)
   } finally {
-    claims.release(tabId).catch(() => {})
+    await releaseServiceTab('chatgpt')
   }
 }
 
@@ -188,8 +196,7 @@ async function stopRun() {
   if (!busy) return
   stopRequested = true
   rejectRun?.(new Stopped()) // ปล่อยแผงทันที ไม่ต้องรอแท็บตอบ
-  const { chatTabId } = await chrome.storage.session.get('chatTabId')
-  if (chatTabId) chrome.tabs.sendMessage(chatTabId, { type: 'STOP' }).catch(() => {})
+  await stopWriting([writerRequest ? 'geminiTabId' : 'chatTabId'])
 }
 
 /** ล็อกปุ่มระหว่างรอ + นับเวลา — ChatGPT ตอบได้ทีละงาน กดหยุดได้ตลอด */
@@ -198,7 +205,7 @@ async function withBusy(statusId, runningText, fn) {
   stopRequested = false
   render()
   const started = Date.now()
-  const tick = () => setStatus(statusId, `${runningText}… (${fmtTime(Math.round((Date.now() - started) / 1000))})`, 'busy')
+  const tick = () => setStatus(statusId, `${fallbackActive ? 'ChatGPT เต็มโควตา กำลังใช้ Gemini เว็บแทน' : runningText}… (${fmtTime(Math.round((Date.now() - started) / 1000))})`, 'busy')
   tick()
   const timer = setInterval(tick, 1000)
   try {
@@ -223,8 +230,8 @@ $('stopScript').addEventListener('click', stopRun)
 $('askTopics').addEventListener('click', async () => {
   $('topicsRawBox').hidden = true
   try {
-    const text = await withBusy('topicsStatus', 'ChatGPT กำลังคิดหัวข้อ', async () =>
-      askChatGPT(topicsPrompt(await blueprint(), { titleLanguage: S.titleLanguage, genre: S.genre })),
+    const text = await withBusy('topicsStatus', selectedWriter().label + ' กำลังคิดหัวข้อ', async () =>
+      askWriter(topicsPrompt(await blueprint(), { titleLanguage: S.titleLanguage, genre: S.genre })),
     )
     const topics = parseTopics(text)
     if (!topics.length) {
@@ -259,15 +266,15 @@ async function writeScript() {
   S.minutes = readLength('minutes', 60)
   const opts = { genre: S.genre, language: S.language, targetMinutes: S.minutes, wordsPerMinute: WORDS_PER_MINUTE, engage: clip?.engage !== 'off' }
   try {
-    const text = await withBusy('scriptStatus', 'ChatGPT กำลังเขียนบท (บทยาว ใช้เวลาหลายนาที)', async () =>
-      askChatGPT(scriptPrompt(await blueprint(), S.selected.title, opts)),
+    const text = await withBusy('scriptStatus', selectedWriter().label + ' กำลังเขียนบท (บทยาว ใช้เวลาหลายนาที)', async () =>
+      askWriter(scriptPrompt(await blueprint(), S.selected.title, opts)),
     )
     const script = cleanScript(text)
     if (!script) {
       $('scriptRaw').textContent = text.slice(0, 3000)
       $('scriptRawBox').hidden = false
       setStatus('scriptEditStatus', 'ไม่ได้รับบทใหม่ — บทเดิมยังอยู่', 'error')
-      return setStatus('scriptStatus', 'ChatGPT ไม่ได้ส่งบทกลับมา', 'error')
+      return setStatus('scriptStatus', selectedWriter().label + ' ไม่ได้ส่งบทกลับมา', 'error')
     }
     const retainedDraft = S.script === originalScript && S.script?.draft !== startingDraft ? S.script?.draft : undefined
     S.script = { text: script, language: S.language, minutes: S.minutes, readings: parseReadingsBlock(text).readings, generated: true }
@@ -662,22 +669,15 @@ async function loadShots(app) {
 }
 
 // ── 5 สร้างภาพใน Google Flow (Agent) ──
-const FLOW_HOME = 'https://flow.google.com/?hl=en' // บังคับภาษาอังกฤษ — บัญชีที่ตั้งภาษาไทยจะได้ปุ่มภาษาไทยที่ตัวขับหาไม่เจอ
 const FLOW_MODEL = 'Nano Banana 2 Lite'
 let flowRunning = false
 let flowTimer = null
 
-/** แท็บ Flow ของแผงนี้ — เปิดหน้าแรกทุกครั้ง เพื่อให้ได้ project ใหม่ต่อคลิป */
-async function flowHomeTab() {
-  let tab = await reuseTab('flowTabId', ['https://flow.google.com/*'])
-  if (tab) await chrome.tabs.update(tab.id, { url: FLOW_HOME, active: true })
-  else {
-    tab = await chrome.tabs.create({ url: FLOW_HOME, active: true })
-    await chrome.storage.session.set({ flowTabId: tab.id })
-  }
-  await waitTabLoaded(tab.id)
-  await new Promise((r) => setTimeout(r, 3000)) // หน้าแรกของ Flow ขึ้น "Loading..." ก่อนมีปุ่ม New project
-  return tab.id
+let panelFlowTabId = null
+function releasePanelFlow() {
+  if (!panelFlowTabId) return
+  panelFlowTabId = null
+  return releaseServiceTab('flow')
 }
 
 async function flowMessage(tabId, msg) {
@@ -690,7 +690,8 @@ async function flowMessage(tabId, msg) {
   return res
 }
 
-function stopFlowWatch(message, kind = '') {
+function stopFlowWatch(message, kind = '', saving = false) {
+  if (!saving) releasePanelFlow()
   clearInterval(flowTimer)
   flowTimer = null
   flowRunning = false
@@ -712,7 +713,7 @@ function watchFlow(tabId, { expected, imagesBefore, started }) {
     }
     const secs = Math.round((Date.now() - started) / 1000)
     if (made >= expected && !st.busy) {
-      stopFlowWatch(`Flow สร้างภาพครบ ${made}/${expected} ใบแล้ว (${fmtTime(secs)})`, 'ok')
+      stopFlowWatch(`Flow สร้างภาพครบ ${made}/${expected} ใบแล้ว (${fmtTime(secs)})`, 'ok', true)
       return saveFlowImages(tabId)
     }
     // ไม่มีภาพเพิ่มนาน 10 นาที → เลิกติดตาม (agent อาจหยุดถามอะไรบางอย่าง ดูข้อความล่าสุด)
@@ -733,7 +734,9 @@ $('startFlow').addEventListener('click', async () => {
   render()
   try {
     setStatus('flowStatus', 'กำลังเปิด Google Flow…', 'busy')
-    const tabId = await flowHomeTab()
+    const { id: tabId } = await serviceTab('flow')
+    panelFlowTabId = tabId
+    if (!flowRunning) return releasePanelFlow()
     $('flowLinks').hidden = false
     setStatus('flowStatus', `สร้าง project ใหม่ → ตรวจว่า ${FLOW_MODEL} · x1 ใช้ 0 credits → ตั้งค่า Agent → ส่ง prompt…`, 'busy')
     const res = await flowMessage(tabId, { type: 'FLOW_AGENT_RUN', prompt: shotsData.flowPrompt, expected, model: FLOW_MODEL, aspect: shotsData.aspect ?? '16:9', attachments: (await api(await localApp(), '/api/character?attachments=1').catch(() => ({}))).attachments ?? [] })
@@ -801,27 +804,24 @@ async function saveFlowImages(tabId) {
   } catch (err) {
     setStatus('flowStatus', err.message, 'error')
   } finally {
+    await releasePanelFlow()
     flowRunning = false
     render()
   }
 }
 
 $('saveFlowImages').addEventListener('click', async () => {
-  const { flowTabId } = await chrome.storage.session.get('flowTabId')
-  const tab = flowTabId && (await chrome.tabs.get(flowTabId).catch(() => null))
-  if (!tab) return setStatus('flowStatus', 'ไม่พบแท็บ Google Flow ของงานนี้ — เปิด project ใน Flow ไว้ก่อน', 'error')
-  stopFlowWatch()
-  saveFlowImages(tab.id)
+  try {
+    if (!panelFlowTabId) panelFlowTabId = (await serviceTab('flow', 'existing')).id
+    stopFlowWatch('', '', true)
+    await saveFlowImages(panelFlowTabId)
+  } catch (err) {
+    setStatus('flowStatus', err.message, 'error')
+  }
 })
 
-
-$('showFlowTab').addEventListener('click', async () => {
-  const { flowTabId } = await chrome.storage.session.get('flowTabId')
-  const tab = flowTabId && (await chrome.tabs.get(flowTabId).catch(() => null))
-  if (tab) {
-    await chrome.tabs.update(tab.id, { active: true })
-    await chrome.windows.update(tab.windowId, { focused: true })
-  }
+$('showFlowTab').addEventListener('click', () => {
+  serviceTab('flow', 'focus').catch(err => setStatus('flowStatus', err.message, 'error'))
 })
 
 // ── นำเข้าเสียงพากย์จากที่อื่น + ข้อความพร้อมเวลา (แบบ SayToWords) ──
@@ -1249,7 +1249,7 @@ function showAuto(status, run, progress, log, cost) {
       const li = document.createElement('li')
       li.className = `dept ${d.status}`
       const name = Object.assign(document.createElement('div'), { className: 'name', textContent: label })
-      name.append(Object.assign(document.createElement('small'), { textContent: who }))
+      name.append(Object.assign(document.createElement('small'), { textContent: id === 'script' ? writerOf(status.writer).label : who }))
       li.append(
         Object.assign(document.createElement('span'), { className: 'mark', textContent: DEPT_MARK[d.status] ?? '', ariaHidden: 'true' }),
         name,
@@ -1485,6 +1485,8 @@ async function confirmStart({ kind, title = '', autoTopic = false, schedule = nu
 
   if (kind === 'auto') add('หัวข้อ', autoTopic ? 'ให้ AI เลือกหัวข้อคะแนนสูงสุดเอง' : title, autoTopic ? `แนว: ${genre}` : '')
   else add('หัวข้อ', 'ให้ AI เลือกหัวข้อเองทุกคลิป', `แนว: ${genre}`)
+  if (c?.writer === 'gemini' && !c.writerHasKey) throw new Error('ใส่ Gemini API key ในเมนูหัวข้อและบทก่อน')
+  add('ผู้เขียนหัวข้อและบท', writerOf(c?.writer).label, c?.writer === 'gemini' ? 'การใช้ API อาจมีค่าใช้จ่าย' : '')
   add('ความยาว', `คลิปละ ${lengthLabel(S.minutes)}`)
   add('ภาษาพากย์', kind === 'prod' && rand.language ? `สุ่มจาก ${schedule.languages.map((l) => LANG_NAME[l] ?? l).join(' / ')}` : LANG_NAME[S.language] ?? S.language)
   add('เสียงพากย์', voiceLabel() ?? 'ยังไม่ได้เลือกเสียง')
@@ -1579,9 +1581,7 @@ $('resetAll').addEventListener('click', async () => {
   } catch (err) {
     failed = err.message
   }
-  // ChatGPT ที่กำลังพิมพ์คำตอบค้าง → หยุดด้วย
-  const { chatTabId } = await chrome.storage.session.get('chatTabId').catch(() => ({}))
-  if (chatTabId) await chrome.tabs.sendMessage(chatTabId, { type: 'STOP' }).catch(() => {})
+  await stopWriting(['chatTabId', 'geminiTabId'])
   const kept = Object.fromEntries(PANEL_SETTINGS.filter((k) => S[k] !== undefined).map((k) => [k, S[k]]))
   await chrome.storage.local.remove(RESET_LOCAL)
   await chrome.storage.local.set({ panel: kept })
@@ -1608,11 +1608,6 @@ async function startAutopilot({ title, autoTopic }) {
   try {
     const app = await localApp()
     const { slug } = await api(app, '/api/autopilot', { title, autoTopic, genre: S.genre, language: S.language, minutes: S.minutes })
-    // เปิดแท็บ ChatGPT ไว้ก่อน — ถ้ายังไม่ได้ล็อกอินจะเห็นทันที
-    if (!(await reuseTab('chatTabId', ['https://chatgpt.com/*', 'https://chat.openai.com/*']))) {
-      const tab = await chrome.tabs.create({ url: CHATGPT_URL, active: false })
-      await chrome.storage.session.set({ chatTabId: tab.id })
-    }
     chrome.runtime.sendMessage({ type: 'WAKE' }).catch(() => {})
     await runAuto(app, slug)
   } catch (err) {
@@ -1650,9 +1645,7 @@ $('stopAuto').addEventListener('click', async () => {
     $('stopAuto').disabled = true
     setStatus('autoStatus', 'กำลังหยุด…', 'busy')
     await api(app, '/api/run/stop', {}).catch(() => {})
-    // สั่ง ChatGPT หยุดพิมพ์คำตอบที่ค้างอยู่ด้วย
-    const { chatTabId } = await chrome.storage.session.get('chatTabId')
-    if (chatTabId) chrome.tabs.sendMessage(chatTabId, { type: 'STOP' }).catch(() => {})
+    await stopWriting(['chatTabId', 'geminiTabId'])
     return
   }
 
@@ -1741,7 +1734,7 @@ function renderTopicMode() {
   genreSelectors.render(S.genre ?? 'mix', busy || localBusy())
   $('topicAutoHint').hidden = mode !== 'auto'
   $('autoTitleBox').hidden = mode === 'auto' && !autoRunning
-  $('suggestTopics').disabled = busy || localBusy()
+  $('suggestTopics').disabled = savingWriter || busy || localBusy()
   $('suggestTopics').textContent = S.scoredTopics?.length ? '💡 เสนอหัวข้อใหม่' : '💡 เสนอ 5 หัวข้อพร้อมคะแนน'
 
   const list = $('scoredTopics')
@@ -1806,15 +1799,15 @@ $('suggestTopics').addEventListener('click', async () => {
     const history = app ? await api(app, '/api/topics/history').catch(() => ({})) : {}
     const avoid = history.done ?? []
     const seen = history.seen ?? []
-    const text = await withBusy('suggestStatus', 'ChatGPT กำลังคิดหัวข้อและให้คะแนน', async () =>
-      askChatGPT(scoredTopicsPrompt(await blueprint(), { titleLanguage: S.language, minutes: S.minutes, avoid, seen, genre: S.genre, insights: history.insights ?? '' })),
+    const text = await withBusy('suggestStatus', selectedWriter().label + ' กำลังคิดหัวข้อและให้คะแนน', async () =>
+      askWriter(scoredTopicsPrompt(await blueprint(), { titleLanguage: S.language, minutes: S.minutes, avoid, seen, genre: S.genre, insights: history.insights ?? '' })),
     )
     const parsed = parseScoredTopics(text)
     // ChatGPT ไม่ได้เลี่ยงตามรายการ avoid ทุกครั้ง → กรองเรื่องที่ทำแล้วออกเอง (เหมือนแผนกคิดหัวข้อใน autopilot)
     // เจอจริง 4 ธ.ค. 2026: เสนอเรื่องที่ทำเสร็จไปตั้งแต่ 28 พ.ย. ถูกเลือกเป็นอันดับหนึ่ง กด ▶ แล้วจบทันทีว่า "เสร็จ"
     const doneSlugs = new Set(avoid.map(slugify))
     const topics = parsed.filter((t) => !doneSlugs.has(slugify(t.title)))
-    // จำไว้ว่าเสนออะไรไปแล้ว — ครั้งหน้าให้ ChatGPT เลี่ยง
+    // จำไว้ว่าเสนออะไรไปแล้ว — ครั้งหน้าให้ AI เลี่ยง
     if (parsed.length && app) api(app, '/api/topics/history', { titles: parsed.map((t) => t.title) }).catch(() => {})
     if (!parsed.length) return setStatus('suggestStatus', 'อ่านตารางหัวข้อจากคำตอบไม่ออก — กดเสนอใหม่อีกครั้ง', 'error')
     if (!topics.length) return setStatus('suggestStatus', 'หัวข้อที่ AI เสนอมาเคยทำไปแล้วทั้งหมด — กดเสนอใหม่อีกครั้ง', 'error')
@@ -1857,9 +1850,48 @@ async function resumeAuto() {
 
 // ── ตั้งค่าคลิป (แนวภาพ · ซับไตเติล · ช่วงเงียบ) — เก็บใน config ของโปรแกรมในเครื่อง ──
 let clip = null
+let savingWriter = false
+
+function renderWriterSwitch() {
+  $('writerSwitch').hidden = !clip?.writer
+  if (!clip?.writer) return
+  const writer = selectedWriter()
+  for (const button of $('clipWriter').querySelectorAll('button')) {
+    button.setAttribute('aria-pressed', String(button.dataset.value === writer.id))
+    button.disabled = savingWriter || busy || localBusy()
+  }
+  for (const el of document.querySelectorAll('[data-writer-name]')) el.textContent = writer.label
+  for (const id of ['autoTopicBlock', 'topicSection', 'scriptSection']) {
+    const section = $(id)
+    section.dataset.agentLabel = writer.label
+    section.querySelector('.blockHead, h2').dataset.agentLabel = 'เต่า · ' + writer.label
+  }
+  $('writerKeyRow').hidden = writer.id !== 'gemini'
+  $('writerGeminiKey').placeholder = clip.writerHasKey ? 'มีคีย์แล้ว · วางคีย์ใหม่เพื่อเปลี่ยน' : 'วาง Gemini API key'
+  const hint = {
+    chatgpt: 'ใช้ ChatGPT คิดหัวข้อและเขียนบท หากเต็มโควตาจะสลับไป Gemini เว็บอัตโนมัติ',
+    'gemini-web': 'ลงชื่อเข้าใช้ Google ใน Chrome นี้ก่อนเริ่มงาน ระบบจะเปิดแท็บ Gemini ให้เอง ส่วนกำกับภาพและคำโพสต์ยังใช้ ChatGPT',
+    gemini: 'ใช้ Gemini API คิดหัวข้อและเขียนบท อาจมีค่าใช้จ่ายตามบัญชีของคุณ ส่วนกำกับภาพและคำโพสต์ยังใช้ ChatGPT',
+  }
+  $('clipWriterHint').textContent = savingWriter ? 'กำลังบันทึก…' : hint[writer.id]
+}
+
+$('clipWriter').addEventListener('click', async (event) => {
+  const button = event.target.closest('button')
+  if (!button || busy || localBusy() || savingWriter || button.dataset.value === clip?.writer) return
+  savingWriter = true
+  render()
+  try {
+    await saveClipSettings({ writer: button.dataset.value })
+  } finally {
+    savingWriter = false
+    render()
+  }
+})
 
 function renderClipSettings() {
   if (!clip) return
+  renderWriterSwitch()
   for (const b of $('clipOrientation').querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.value === clip.orientation))
   // ลายเส้น — โปรแกรมในเครื่องรุ่นเก่าไม่ส่งมา → ซ่อน
   const artBox = $('clipArtStyle')
@@ -2321,8 +2353,8 @@ localApp()
 const CHECK_ICON = { ok: '✓', missing: '✕', warn: '!', info: 'i' }
 let checklistTimer = null
 
-async function pingSite(pattern) {
-  const [tab] = await chrome.tabs.query({ url: pattern })
+async function pingSite(agent) {
+  const tab = await serviceTab(agent, 'find').catch(() => null)
   if (!tab) return { open: false }
   const res = await chrome.tabs.sendMessage(tab.id, { type: 'PING' }).catch(() => null)
   return { open: true, tabId: tab.id, loggedIn: res?.loggedIn ?? null, responds: !!res }
@@ -2367,7 +2399,15 @@ function checkItem(item) {
     }
     if (fix.url) {
       const b = Object.assign(document.createElement('button'), { className: 'ghost', textContent: fix.urlLabel ?? 'เปิดหน้าดาวน์โหลด ↗' })
-      b.addEventListener('click', () => chrome.tabs.create({ url: fix.url }))
+      b.addEventListener('click', async () => {
+        if (['gemini', 'chatgpt', 'flow'].includes(item.id)) {
+          await serviceTab(item.id, 'focus').catch(err => setStatus('checklistStatus', err.message, 'error'))
+          return
+        }
+        const tab = (await chrome.tabs.query({})).find(t => (t.pendingUrl || t.url) === fix.url)
+        if (tab) await chrome.tabs.update(tab.id, { active: true })
+        else await chrome.tabs.create({ url: fix.url })
+      })
       row.append(b)
     }
     if (fix.focus) {
@@ -2423,12 +2463,15 @@ async function loadChecklist() {
           fix: { text: `ดับเบิลคลิก ${/Mac/i.test(navigator.platform) ? 'ติดตั้งครั้งแรก (for Mac).command' : 'setup.exe'} ในโฟลเดอร์โปรแกรม Cartoon Auto — ลง Node.js, ffmpeg และเชื่อม Chrome ให้เองทั้งหมด รอจนขึ้นหน้าต่างสรุป แล้วกด ↻ ตรวจใหม่ (ไม่ต้องปิด Chrome)` },
         },
   )
-  const [chat, flow, machine] = await Promise.all([
-    pingSite(['https://chatgpt.com/*', 'https://chat.openai.com/*']),
-    pingSite('https://flow.google.com/*'),
+  const useGemini = selectedWriter().agent === 'gemini'
+  const [gemini, chat, flow, machine] = await Promise.all([
+    useGemini ? pingSite('gemini') : null,
+    pingSite('chatgpt'),
+    pingSite('flow'),
     app?.ok ? api(app, '/api/checklist').catch((err) => ({ error: err.message })) : null,
   ])
-  items.push(siteCheck('chatgpt', 'ChatGPT (เขียนบท กำกับภาพ)', chat, CHATGPT_URL), siteCheck('flow', 'Google Flow (วาดภาพ 0 credits)', flow, 'https://flow.google.com/'))
+  if (gemini) items.push(siteCheck('gemini', 'Gemini เว็บ (หัวข้อและบท)', gemini, 'https://gemini.google.com/app'))
+  items.push(siteCheck('chatgpt', selectedWriter().agent !== 'chatgpt' ? 'ChatGPT (กำกับภาพและคำโพสต์)' : 'ChatGPT (เขียนบท กำกับภาพ)', chat, CHATGPT_URL), siteCheck('flow', 'Google Flow (วาดภาพ 0 credits)', flow, 'https://flow.google.com/'))
   // Kie API ทำงานในเครื่อง — ตรวจว่าตั้ง key แล้ว ไม่ต้องเปิดแท็บเว็บ
   const aiCoverage = clip?.aiCoverage ?? clip?.aiClips
   if (aiCoverage && aiCoverage !== 'off') {
@@ -2765,7 +2808,7 @@ async function refreshAgents() {
     ]
     // งานที่แผงสั่งเว็บตรงๆ ไม่ผ่านคิว → เติมจากสถานะของแผง
     const chat = agents.find((a) => a.id === 'chatgpt')
-    if (busy && chat && chat.state !== 'working') Object.assign(chat, { state: 'working', doing: 'แผงข้างกำลังถาม ChatGPT' })
+    if (busy && !writerRequest && chat && chat.state !== 'working') Object.assign(chat, { state: 'working', doing: 'แผงข้างกำลังถาม ChatGPT' })
     const flowAgent = agents.find((a) => a.id === 'flow')
     if (flowRunning && flowAgent && flowAgent.state !== 'working') Object.assign(flowAgent, { state: 'working', doing: 'แผงข้างกำลังสั่ง Flow' })
 
@@ -3321,18 +3364,25 @@ $('elevenVoiceId').addEventListener('keydown', (e) => { if (e.key === 'Enter') s
 // เปลี่ยนรุ่นของเสียงที่ตั้งไว้แล้ว → บันทึกทันที ไม่ต้องกดปุ่มซ้ำ
 $('elevenModel').addEventListener('change', () => { if (V.elevenlabs?.voiceId && !V.pendingChoice) saveEleven() })
 
-$('saveGeminiKey').addEventListener('click', async () => {
-  const key = $('geminiKey').value.trim()
-  if (!key) return
+async function saveGeminiKey(inputId, statusId) {
+  const input = $(inputId)
+  const key = input.value.trim()
+  if (!key) return input.focus()
   try {
     await api(await localApp(), '/api/gemini-key', { key })
-    $('geminiKey').value = ''
-    V.gemini.hasKey = true
-    setStatus('voicePickStatus', 'บันทึก Gemini API key แล้ว', 'ok')
+    input.value = ''
+    if (V.gemini) V.gemini.hasKey = true
+    if (clip) clip.writerHasKey = true
+    setStatus(statusId, 'บันทึก Gemini API key แล้ว', 'ok')
   } catch (err) {
-    setStatus('voicePickStatus', err.message, 'error')
+    setStatus(statusId, err.message, 'error')
   }
   render()
+}
+$('saveGeminiKey').addEventListener('click', () => saveGeminiKey('geminiKey', 'voicePickStatus'))
+$('saveWriterGeminiKey').addEventListener('click', () => saveGeminiKey('writerGeminiKey', 'writerKeyStatus'))
+$('writerGeminiKey').addEventListener('keydown', event => {
+  if (event.key === 'Enter') saveGeminiKey('writerGeminiKey', 'writerKeyStatus')
 })
 
 $('trainTarget').addEventListener('change', () => {
@@ -3503,7 +3553,7 @@ function render() {
       b.disabled = busy
     }
   }
-  $('askTopics').disabled = busy || localBusy()
+  $('askTopics').disabled = savingWriter || busy || localBusy()
   setIconLabel($('askTopics'), 'idea', S.topics.length ? 'เริ่มหาหัวข้อใหม่' : 'เริ่มหาหัวข้อ')
   $('stopTopics').disabled = !busy
   $('stopScript').disabled = !busy
@@ -3533,8 +3583,8 @@ function render() {
   showLength('minutes', 'minutesUnit', 60)
   $('minutes').disabled = busy
   $('minutesUnit').disabled = busy
-  $('askScript').disabled = busy || workBusy() || !S.selected
-  $('rewriteScript').disabled = busy || workBusy() || !S.selected
+  $('askScript').disabled = savingWriter || busy || workBusy() || !S.selected
+  $('rewriteScript').disabled = savingWriter || busy || workBusy() || !S.selected
   setIconLabel($('askScript'), 'script', S.script ? 'เริ่มเขียนบทใหม่' : 'เริ่มเขียนบทพากย์')
 
   const sc = S.script
@@ -3577,7 +3627,7 @@ function render() {
   $('retimeAudio').disabled = busy || localBusy() || !sc
   renderClipSettings()
 
-  $('startAuto').disabled = busy || localBusy()
+  $('startAuto').disabled = savingWriter || busy || localBusy()
   $('newAuto').disabled = busy || localBusy()
   renderTopicMode()
   // ปุ่มหยุด ↔ ทำต่อ
@@ -3591,7 +3641,7 @@ function render() {
   // เริ่มใหม่: คลิปที่หยุด/พัง/เสร็จแล้ว — ทิ้งงานเดิมตั้งแต่แผนกที่เลือก
   const restartTarget = !autoRunning && agentAutopilot?.title && agentAutopilot.status !== 'running' ? agentAutopilot : null
   $('restartRow').hidden = !restartTarget
-  $('restartAuto').disabled = busy || localBusy()
+  $('restartAuto').disabled = savingWriter || busy || localBusy()
   $('restartFrom').disabled = busy || localBusy()
   if (restartTarget) $('restartAuto').title = `เริ่ม "${restartTarget.title}" ใหม่ — งานเดิมย้ายไปเก็บในโฟลเดอร์ _restart (กู้คืนได้)`
   $('autoTitle').disabled = autoRunning

@@ -43,9 +43,9 @@ async function cancelJob(id, reason) {
 
 /**
  * ส่งงานให้ extension แล้วรอจนเสร็จ
- * @param {{agent:'chatgpt'|'flow', kind:string, payload:object, timeoutMs?:number, onProgress?:(p)=>void}} job
+ * @param {{agent:'chatgpt'|'gemini'|'gemini-api'|'flow', kind:string, payload:object, timeoutMs?:number, onProgress?:(p)=>void}} job
  */
-export async function runJob({ agent, kind, payload, timeoutMs = 20 * 60_000, onProgress, label }) {
+export async function runJob({ agent, kind, payload, timeoutMs = 20 * 60_000, onProgress, label, onWebFallback }) {
   if (label) payload = { ...payload, label }
   const enq = await fetch(`${BASE}/enqueue`, {
     method: 'POST',
@@ -57,18 +57,23 @@ export async function runJob({ agent, kind, payload, timeoutMs = 20 * 60_000, on
 
   const deadline = Date.now() + timeoutMs
   let lastProgress = null
+  let switched = false
   while (Date.now() < deadline) {
     await new Promise((r) => setTimeout(r, 1500))
     const res = await fetch(`${BASE}/status?id=${id}`, { headers: headers() })
     if (!res.ok) throw new Error(`อ่านสถานะไม่ได้: ${await res.text()}`)
     const job = await res.json()
 
+    if (!switched && agent === 'chatgpt' && job.agent === 'gemini') {
+      switched = true
+      onWebFallback?.()
+    }
     if (job.progress && JSON.stringify(job.progress) !== JSON.stringify(lastProgress)) {
       lastProgress = job.progress
       onProgress?.(job.progress)
     }
     if (job.status === 'done') {
-      if (agent === 'chatgpt') recordChatUsage({ prompt: payload?.prompt, text: job.result?.text, attachments: payload?.attachments?.length ?? 0 })
+      if (agent === 'chatgpt' && !switched) recordChatUsage({ prompt: payload?.prompt, text: job.result?.text, attachments: payload?.attachments?.length ?? 0 })
       return job.result
     }
     if (job.status === 'error') throw new Error(`extension แจ้งข้อผิดพลาด: ${job.error}`)

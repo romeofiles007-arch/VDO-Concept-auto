@@ -10,6 +10,7 @@ const NATIVE_HOST = 'com.cartoon_auto.bridge'
 import { createTabClaims, CLAIM_REFRESH_MS } from './tab-claim.js'
 
 const AGENTS = {
+  gemini: { match: 'https://gemini.google.com/app', pattern: 'https://gemini.google.com/*', key: 'geminiTabId' },
   chatgpt: { match: 'https://chatgpt.com/', pattern: ['https://chatgpt.com/*', 'https://chat.openai.com/*'], key: 'chatTabId' },
   // Google Flow ย้ายจาก labs.google/fx/tools/flow มาที่ flow.google.com แล้ว
   // ?hl=en: บัญชีที่ตั้งภาษาไทย Flow จะเป็นภาษาไทย (ปุ่ม "โปรเจ็กต์ใหม่") — ตัวขับหาปุ่มจากข้อความอังกฤษ จึงบังคับภาษาอังกฤษเสมอ
@@ -18,6 +19,7 @@ const AGENTS = {
   gemini: { match: 'https://gemini.google.com/app', pattern: 'https://gemini.google.com/*', key: 'geminiTabId' },
 }
 const CONTENT_FILES = {
+  gemini: ['content-common.js', 'content-gemini.js'],
   chatgpt: ['selectors.js', 'content-common.js', 'content-chatgpt.js'],
   flow: ['flow-text.js', 'content-flow-agent.js'],
   gemini: ['content-common.js', 'content-gemini.js'],
@@ -58,71 +60,130 @@ async function setStatus(text) {
   await chrome.storage.local.set({ status: text, statusAt: Date.now() })
 }
 
-/**
- * หา tab ของเว็บเป้าหมาย — ใช้แท็บที่เปิดอยู่แล้วเสมอ (แท็บเดียวกับที่แผงข้างใช้) มีไม่มีจริงๆ ค่อยเปิดใหม่
- * เลขแท็บเก็บใน storage.session ร่วมกับแผงข้าง (chatTabId / flowTabId)
- */
-const opening = {} // agent → Promise ระหว่างเปิดแท็บใหม่ กันเปิดซ้อนสองแท็บ
-// แท็บ ChatGPT / Flow ห้ามใช้ร่วมกับระบบอื่นในโปรไฟล์ Chrome เดียวกัน (ดู tab-claim.js)
-const SHARED_AGENTS = new Set(['chatgpt', 'flow'])
+// แผงข้างกับคิวอัตโนมัติต้องผ่านจุดเดียวกัน ตั้งแต่ค้นหาแท็บจนเปิดหน้าเสร็จ
+const opening = new Map()
 const claims = createTabClaims({ scripting: chrome.scripting, id: chrome.runtime.id, name: chrome.runtime.getManifest().name })
-const touchedAt = {} // tabId → เวลาต่ออายุป้ายล่าสุดจาก PROGRESS
-const held = {} // agent → { tabId, timer } แท็บที่เราถือป้ายอยู่ระหว่างทำงาน
-function holdTab(agent, tabId) {
-  clearInterval(held[agent]?.timer)
-  held[agent] = { tabId, timer: setInterval(() => claims.touch(tabId), CLAIM_REFRESH_MS) }
-}
-/** งานของเว็บนี้จบ → ปล่อยแท็บให้ระบบอื่นใช้ได้ */
-function releaseTab(agent) {
-  const h = held[agent]
-  if (!h) return
-  clearInterval(h.timer)
-  delete held[agent]
-  claims.release(h.tabId).catch(() => {})
-}
-async function ensureTab(agent) {
-  if (!SHARED_AGENTS.has(agent)) return pickTab(agent)
-  for (let attempt = 0; attempt < 3; attempt++) {
-    const tab = await pickTab(agent)
-    if (await claims.claim(tab.id)) {
-      holdTab(agent, tab.id)
-      return tab
-    }
-    // ระบบอื่นติดป้ายแท็บนี้พร้อมกันพอดี → รอบหน้า pickTab จะข้ามแท็บนี้ไปเอง
-  }
-  throw new Error(`แท็บ ${agent === 'flow' ? 'Google Flow' : 'ChatGPT'} ถูกระบบอื่นในโปรไฟล์ Chrome เดียวกันใช้อยู่ทุกแท็บ และเปิดแท็บใหม่ให้ตัวเองไม่สำเร็จ`)
-}
-async function pickTab(agent) {
-  const { pattern, match, key } = AGENTS[agent]
-  const all = await chrome.tabs.query({ url: pattern })
-  // แท็บที่ระบบอื่น (ธรรมะ/ตำนานจีน/Ebook ในโปรไฟล์เดียวกัน) ถืออยู่ → ไม่แตะ
-  const tabs = SHARED_AGENTS.has(agent) ? await claims.free(all) : all
-  const { [key]: savedId } = await chrome.storage.session.get(key)
-  const existing = tabs.find((t) => t.id === savedId) ?? tabs.find((t) => !t.discarded) ?? tabs[0]
-  if (existing) {
-    if (existing.id !== savedId) await chrome.storage.session.set({ [key]: existing.id })
-    return existing
-  }
-  if (opening[agent]) return opening[agent]
-  opening[agent] = openTab(match, key).finally(() => delete opening[agent])
-  return opening[agent]
+const touchedAt = {}
+const held = {}
+const acquiring = new Set()
+const agentName = agent => ({ flow: 'Google Flow', chatgpt: 'ChatGPT', gemini: 'Gemini' })[agent]
+
+function matchesService(agent, url = '') {
+  if (agent === 'flow' && /^https:\/\/labs\.google\/fx\/(?:[^/]+\/)?tools\/flow(?:[/?#]|$)/.test(url)) return true
+  return [AGENTS[agent].pattern].flat().some(pattern => url.startsWith(pattern.slice(0, -1)))
 }
 
-async function openTab(match, key) {
-  const tab = await chrome.tabs.create({ url: match, active: false })
-  await chrome.storage.session.set({ [key]: tab.id })
-  await new Promise((resolve) => {
-    const listener = (id, info) => {
-      if (id === tab.id && info.status === 'complete') {
-        chrome.tabs.onUpdated.removeListener(listener)
-        resolve()
-      }
+async function existingTabs(agent) {
+  // query ด้วย url อย่างเดียวมองไม่เห็นแท็บที่เพิ่งเปิดและยังมีแค่ pendingUrl
+  // ห้ามใช้เลขแท็บที่จำไว้ถ้าผู้ใช้เปลี่ยนไปเปิดเว็บอื่นแล้ว
+  const tabs = await chrome.tabs.query({})
+  return tabs.filter(tab => matchesService(agent, tab.pendingUrl || tab.url))
+}
+
+async function findOrOpen(agent, { create = true, focus = false } = {}) {
+  const { key, match } = AGENTS[agent]
+  const { [key]: savedId } = await chrome.storage.session.get(key)
+  for (let attempt = 0; attempt <= 10; attempt++) {
+    const all = await existingTabs(agent)
+    const tabs = focus ? all : await claims.free(all)
+    const existing = tabs.find(t => t.id === savedId) ?? tabs.find(t => t.active && !t.discarded)
+      ?? tabs.find(t => !t.discarded) ?? tabs[0]
+    if (existing) {
+      if (existing.id !== savedId && !focus) await chrome.storage.session.set({ [key]: existing.id })
+      return existing
     }
+    if (!create) return null
+    if (!all.length) {
+      const tab = await chrome.tabs.create({ url: match, active: false })
+      await chrome.storage.session.set({ [key]: tab.id })
+      await waitForLoad(tab.id)
+      return await chrome.tabs.get(tab.id)
+    }
+    // ทุกแท็บกำลังทำงานของแอปอื่น รอแทนการเปิดซ้ำหรือแย่งแท็บ
+    if (attempt < 10) await new Promise(resolve => setTimeout(resolve, 1000))
+  }
+  throw new Error('แท็บ ' + agentName(agent) + ' กำลังถูกแอปอื่นใช้งานอยู่ ลองอีกครั้งเมื่องานนั้นเสร็จ')
+}
+
+function pickTab(agent) {
+  if (!opening.has(agent)) opening.set(agent, findOrOpen(agent).finally(() => opening.delete(agent)))
+  return opening.get(agent)
+}
+
+async function ensureTab(agent, owner = 'queue', create = true) {
+  if (held[agent] || acquiring.has(agent)) throw new Error('แท็บ ' + agentName(agent) + ' กำลังทำงานอยู่')
+  acquiring.add(agent)
+  try {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const tab = create ? await pickTab(agent) : await findOrOpen(agent, { create: false })
+      if (!tab) throw new Error('ไม่พบแท็บ ' + agentName(agent) + ' ที่ว่าง เปิดโปรเจกต์ไว้ก่อน')
+      if (tab.pendingUrl || tab.status === 'loading') await waitForLoad(tab.id)
+      const current = await chrome.tabs.get(tab.id).catch(() => null)
+      if (!current || !matchesService(agent, current.pendingUrl || current.url)) {
+        if (current?.url?.startsWith('https://accounts.google.com/')) throw new Error('ลงชื่อเข้าใช้ Google ก่อน แล้วลองใหม่')
+        continue
+      }
+      if (!await claims.claim(tab.id)) continue
+      const timer = setInterval(async () => {
+        if (owner !== 'queue' && owner !== 'panel' && chrome.runtime.getContexts) {
+          const contexts = await chrome.runtime.getContexts({ documentIds: [owner] }).catch(() => null)
+          if (contexts?.length === 0) return releaseTab(agent, owner)
+        }
+        if (held[agent]?.timer === timer) await claims.touch(tab.id)
+      }, CLAIM_REFRESH_MS)
+      held[agent] = { owner, tabId: tab.id, timer }
+      return current
+    }
+    throw new Error('ยังใช้แท็บ ' + agentName(agent) + ' ไม่ได้ กรุณาลองอีกครั้ง')
+  } finally {
+    acquiring.delete(agent)
+  }
+}
+
+function releaseTab(agent, owner = 'queue') {
+  const h = held[agent]
+  if (!h || h.owner !== owner) return
+  if (h.releasing) return h.releasing
+  clearInterval(h.timer)
+  h.releasing = claims.release(h.tabId).catch(() => {}).finally(() => { delete held[agent] })
+  return h.releasing
+}
+
+async function panelTab(agent, action, owner = 'panel') {
+  if (!Object.hasOwn(AGENTS, agent)) throw new Error('ไม่รู้จักเว็บที่ขอ')
+  if (action === 'release') return releaseTab(agent, owner)
+  if (action === 'find') return findOrOpen(agent, { create: false, focus: true })
+  if (action === 'focus') {
+    const tab = await findOrOpen(agent, { create: false, focus: true }) ?? await pickTab(agent)
+    await chrome.tabs.update(tab.id, { active: true })
+    await chrome.windows.update(tab.windowId, { focused: true })
+    return tab
+  }
+  const tab = await ensureTab(agent, owner, action !== 'existing')
+  try {
+    if (action !== 'existing') await prepareHome(agent, tab)
+    await claims.touch(tab.id)
+    return tab
+  } catch (err) {
+    await releaseTab(agent, owner)
+    throw err
+  }
+}
+
+function waitForLoad(tabId) {
+  return new Promise(resolve => {
+    const done = () => {
+      clearTimeout(timer)
+      chrome.tabs.onUpdated.removeListener(listener)
+      resolve()
+    }
+    const listener = (id, change) => { if (id === tabId && change.status === 'complete') done() }
+    const timer = setTimeout(done, 30_000)
     chrome.tabs.onUpdated.addListener(listener)
-    setTimeout(resolve, 30_000)
+    chrome.tabs.get(tabId).then(tab => {
+      if (!tab.pendingUrl && tab.status === 'complete') done()
+    }).catch(done)
   })
-  await new Promise((r) => setTimeout(r, 2000)) // เผื่อ SPA render ต่ออีกนิด
-  return tab
 }
 
 /**
@@ -151,16 +212,7 @@ async function keepFlowInTab(tab) {
 /** โหลด URL ในแท็บแล้วรอจนเสร็จ (สูงสุด 30 วิ) + เผื่อ SPA render อีกนิด */
 async function loadInTab(tabId, url, settleMs) {
   await chrome.tabs.update(tabId, { url, active: true })
-  await new Promise((resolve) => {
-    const listener = (id, info) => {
-      if (id === tabId && info.status === 'complete') {
-        chrome.tabs.onUpdated.removeListener(listener)
-        resolve()
-      }
-    }
-    chrome.tabs.onUpdated.addListener(listener)
-    setTimeout(resolve, 30_000)
-  })
+  await waitForLoad(tabId)
   await new Promise((r) => setTimeout(r, settleMs))
 }
 
@@ -184,6 +236,29 @@ function withEnglish(url) {
   return u.toString()
 }
 
+// รักษาบัญชี Google ที่เลือกไว้ในแท็บเดิม
+function homeUrl(agent, tab) {
+  const account = tab.url?.match(/^https:\/\/(?:gemini|flow)\.google\.com\/u\/(\d+)(?:\/|$)/)
+  if (!account) return AGENTS[agent].match
+  return AGENTS[agent].match.replace('.com/', '.com/u/' + account[1] + '/')
+}
+
+async function prepareHome(agent, tab) {
+  const home = homeUrl(agent, tab)
+  const active = agent !== 'chatgpt'
+  if (tab.url !== home || tab.discarded) {
+    await chrome.tabs.update(tab.id, { url: home, ...(active && { active: true }) })
+    await waitForLoad(tab.id)
+    await new Promise(resolve => setTimeout(resolve, agent === 'flow' ? 3000 : 2500))
+  } else if (active && !tab.active) {
+    await chrome.tabs.update(tab.id, { active: true })
+  }
+  if (agent === 'gemini' && (await chrome.tabs.get(tab.id)).url?.startsWith('https://accounts.google.com/')) {
+    throw new Error('ลงชื่อเข้าใช้บัญชี Google ในแท็บ Gemini ก่อน แล้วลองใหม่')
+  }
+  await reloadIfTranslated(tab.id, home, 2500)
+}
+
 async function handleJob(job) {
   await setStatus(`กำลังทำ ${job.kind}`)
   const tab = await ensureTab(job.payload.agent ?? jobAgent(job))
@@ -193,9 +268,10 @@ async function handleJob(job) {
   if (agent === 'flow' && job.kind === 'generate-images') {
     // คลิปนี้เคยมี project ใน Flow แล้ว → กลับไป project เดิม (ตัวละครเดิม ไม่เปิด project ใหม่ทุกครั้งที่ลองซ้ำ)
     // ลิงก์ project มีได้ทั้ง /project/<id> และ /u/<N>/project/<id> (บัญชีที่ 2 ขึ้นไป)
-    const url = /^https:\/\/flow\.google\.com\/(?:u\/\d+\/)?project\//.test(job.payload.projectUrl ?? '') ? withEnglish(job.payload.projectUrl) : AGENTS.flow.match
+    const url = /^https:\/\/flow\.google\.com\/(?:u\/\d+\/)?project\//.test(job.payload.projectUrl ?? '') ? withEnglish(job.payload.projectUrl) : homeUrl('flow', tab)
     await keepFlowInTab(tab) // เป็นแท็บ ไม่ใช่หน้าต่างใหม่ · แผงข้างหลบบนแท็บนี้ หน้า Flow จึงกว้างพอมีปุ่ม Agent
-    await loadInTab(tab.id, url, 3000)
+    if (tab.url !== url || tab.discarded) await loadInTab(tab.id, url, 3000)
+    else if (!tab.active) await chrome.tabs.update(tab.id, { active: true })
     await reloadIfTranslated(tab.id, url, 3000)
     // project เดิมเปิดไม่ได้ (เป็นของบัญชี Google อื่น/ถูกลบ) → Flow พาไปหน้า /404 "Project not found" ที่ไม่มีปุ่ม New project
     // → กลับหน้าแรกแล้วเปิด project ใหม่แทน ไม่ล้มทั้งคลิป (เจอจริง 23 พ.ย. 2026)
@@ -210,22 +286,10 @@ async function handleJob(job) {
   // ChatGPT: แชตใหม่ = โหลดหน้าแรกใหม่ (แบบเดียวกับแผงข้าง) — กดปุ่ม New chat จาก content script ไม่ได้ผลกับหน้ารุ่นใหม่ (ต.ค. 2026)
   // โหลดจากตรงนี้ก่อนส่งงาน เพราะถ้าให้ content script โหลดหน้าเอง ตัวมันจะหายไปกลางงาน
   if ((agent === 'chatgpt' || agent === 'gemini') && job.kind === 'prompt' && job.payload.newChat !== false) {
-    // Gemini: แท็บต้องอยู่หน้าสุดของหน้าต่าง — แท็บที่ซ่อนอยู่ส่งข้อความได้แต่ไม่วาดคำตอบ (ทดสอบ 29 พ.ย. 2026 รอเกิน 5 นาที)
-    await chrome.tabs.update(tab.id, { url: AGENTS[agent].match, ...(agent === 'gemini' && { active: true }) })
-    await new Promise((resolve) => {
-      const listener = (id, info) => {
-        if (id === tab.id && info.status === 'complete') {
-          chrome.tabs.onUpdated.removeListener(listener)
-          resolve()
-        }
-      }
-      chrome.tabs.onUpdated.addListener(listener)
-      setTimeout(resolve, 30_000)
-    })
-    await new Promise((r) => setTimeout(r, 2500)) // หน้า SPA render ช่องพิมพ์ต่ออีกนิด
-    await reloadIfTranslated(tab.id, AGENTS[agent].match, 2500)
+    await prepareHome(agent, tab)
   }
 
+  await claims.touch(tab.id)
   const response = await chrome.tabs.sendMessage(tab.id, { type: 'RUN_JOB', job }).catch(async (err) => {
     // content script ยังไม่ถูกฉีด (เช่นเปิดหน้าค้างไว้ตั้งแต่ก่อนติดตั้ง) → ฉีดเองแล้วลองใหม่
     await chrome.scripting.executeScript({
@@ -267,7 +331,7 @@ async function pollLoop() {
       // แผงข้างกำลังถาม ChatGPT ตรงๆ (หัวข้อ/บท/prompt ภาพ) → ยังไม่รับงาน ChatGPT จาก bridge
       // ไม่งั้นงานจากคิว (เช่น AI ตรวจคลิปของโหมดโพสต์) โหลดแท็บใหม่ทับคำตอบที่กำลังมา
       const { chatAskUntil = 0 } = await chrome.storage.session.get('chatAskUntil')
-      const free = Object.keys(AGENTS).filter((a) => !busy.has(a) && !(a === 'chatgpt' && chatAskUntil > Date.now()))
+      const free = Object.keys(AGENTS).filter((a) => !busy.has(a) && !held[a] && !acquiring.has(a) && !(a === 'chatgpt' && chatAskUntil > Date.now()))
       if (!free.length) {
         await new Promise((r) => setTimeout(r, 5000))
         continue
@@ -286,7 +350,7 @@ async function pollLoop() {
                 let message = String(err?.message ?? err)
                 // แท็บหายกลางงาน = มีคนปิดแท็บ Flow / ChatGPT ที่ extension เปิดให้
                 if (/No tab with id/i.test(message)) {
-                  message = `แท็บ ${agent === 'flow' ? 'Google Flow' : 'ChatGPT'} ถูกปิดระหว่างทำงาน — อย่าปิดแท็บที่ extension เปิดให้ กดทำต่อได้เลย (${message})`
+                  message = `แท็บ ${agentName(agent)} ถูกปิดระหว่างทำงาน — อย่าปิดแท็บที่ extension เปิดให้ กดทำต่อได้เลย (${message})`
                 }
                 return postReliable('/error', { id: job.id, message })
               })
@@ -419,17 +483,22 @@ async function checkExtensionUpdate() {
   if (!info?.version) return
   const { extVersion } = await chrome.storage.session.get('extVersion')
   if (!extVersion) return chrome.storage.session.set({ extVersion: info.version })
-  if (extVersion === info.version || info.busy || busy.size) return
+  if (extVersion === info.version || info.busy || busy.size || Object.keys(held).length || acquiring.size) return
   chrome.runtime.reload()
 }
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
-  // ⏹ หยุดทุกอย่าง (แผงข้าง) — สั่งทุกแท็บที่ส่วนขยายคุมอยู่ให้เลิกทำทันที ไม่ต้องรอ heartbeat รอบถัดไป
-  // แท็บที่ไม่มีตัวรับ STOP (Flow) จะเลิกเองเมื่อ heartbeat เห็นว่างานถูกยกเลิก (≤20 วิ)
+  if (msg.type === 'SERVICE_TAB') {
+    panelTab(msg.agent, msg.action, _sender.documentId)
+      .then(tab => sendResponse({ ok: true, tab }))
+      .catch(err => sendResponse({ ok: false, error: err.message }))
+    return true
+  }
+  // ส่ง STOP เฉพาะแท็บที่ Cartoon Auto ใช้งานอยู่
   if (msg.type === 'STOP_ALL_TABS') {
     ;(async () => {
-      const tabs = (await Promise.all(Object.values(AGENTS).map((a) => chrome.tabs.query({ url: a.pattern }).catch(() => [])))).flat()
-      await Promise.all(tabs.map((t) => chrome.tabs.sendMessage(t.id, { type: 'STOP' }).catch(() => null)))
-      sendResponse({ ok: true, tabs: tabs.length })
+      const ids = new Set(Object.values(held).map(h => h.tabId))
+      await Promise.all([...ids].map(id => chrome.tabs.sendMessage(id, { type: 'STOP' }).catch(() => null)))
+      sendResponse({ ok: true, tabs: ids.size })
     })()
     return true
   }

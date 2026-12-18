@@ -108,7 +108,7 @@ function turnFinished(turn) {
  * ดูเฉพาะคำตอบสั้นๆ ที่ทั้งบรรทัดเป็นข้อความ error — บทจริงที่บังเอิญมีคำเหล่านี้ไม่โดน
  */
 const ERROR_LINE = /^(this response couldn.?t load|something went wrong\b.*|an error occurred\b.*|there was an error generating a response\b.*|network error\b.*|hmm\.*\s*something seems to have gone wrong\b.*|error in message stream|เกิดข้อผิดพลาด.*|โหลดคำตอบนี้ไม่ได้.*|ไม่สามารถโหลดคำตอบนี้ได้.*)$/i
-const LIMIT_LINE = /(you.?ve (hit|reached) (your|our|the) .*limit|usage (cap|limit)|too many requests|ถึงขีดจำกัด|เกินโควตา)/i
+const LIMIT_LINE = /(you(?:['’]?ve| have) (?:hit|reached) (?:your|our|the|a) .*limit|usage (cap|limit)|too many requests|ถึงขีดจำกัด|เกินโควตา|ใช้โควตา(?:ครบ|หมด))/i
 function chatgptError(text) {
   const t = String(text ?? '').trim()
   if (!t || t.length > 400) return null
@@ -118,6 +118,14 @@ function chatgptError(text) {
   return line ? `ChatGPT ตอบไม่สำเร็จ ("${line.slice(0, 80)}") — เปิดแชตใหม่ลองอีกครั้ง` : null
 }
 // ข้อความ error นิ่งเกินนี้ (แม้ปุ่มหยุดยังค้าง) = ChatGPT จะไม่ตอบต่อแล้ว
+function checkQuotaNotice() {
+  // โควตาอาจแสดงในหน้าต่างแจ้งเตือนแทนคำตอบ ห้ามค้นทั้งหน้าเพราะอาจตรงกับเนื้อหาของบท
+  for (const el of document.querySelectorAll('[role="alert"], [role="alertdialog"], [role="dialog"]')) {
+    if (!el.getClientRects().length || el.closest('[data-message-author-role]')) continue
+    const failure = chatgptError(el.innerText)
+    if (failure?.startsWith('ChatGPT แจ้งว่าใช้เกินโควตา')) throw new Error(failure)
+  }
+}
 const ERROR_SETTLE_MS = 8000
 const RETRY_SETTLE_MS = 20_000
 const MAX_RETRIES = 2
@@ -234,6 +242,7 @@ async function runPrompt(prompt, { newChat = true, attachments = [] } = {}) {
   }
   guard()
   if (!sent) {
+    checkQuotaNotice()
     const btn = pick(S.send)
     const why = !btn ? 'ไม่เจอปุ่มส่ง' : btn.disabled ? 'ปุ่มส่งกดไม่ได้ (ไฟล์แนบยังอัปโหลดไม่เสร็จ หรือมีหน้าต่างแจ้งเตือนบังอยู่)' : 'ChatGPT ไม่ตอบสนอง'
     const { chars, files } = composerState()
@@ -260,6 +269,7 @@ async function runPrompt(prompt, { newChat = true, attachments = [] } = {}) {
         const last = newTurns().at(-1) ?? null
         const current = turnText(last)
         const stopBtn = pick(S.stop)
+        if (!current && !stopBtn) checkQuotaNotice()
         if (current !== lastText) errorSince = textSince = Date.now()
         if (current !== lastText || stopBtn) {
           lastText = current
@@ -271,6 +281,7 @@ async function runPrompt(prompt, { newChat = true, attachments = [] } = {}) {
         if (failed) {
           // หลังกด Retry ให้เวลา ChatGPT เริ่มตอบใหม่นานกว่า — ข้อความ error เดิมอาจค้างอยู่สักพัก
           if (Date.now() - errorSince < (retries ? RETRY_SETTLE_MS : ERROR_SETTLE_MS)) return false
+          if (failed.startsWith('ChatGPT แจ้งว่าใช้เกินโควตา')) throw new Error(failed)
           const btn = retries < MAX_RETRIES ? retryButton(last) : null
           if (!btn) throw new Error(retries ? `${failed} · กด Retry ในแชตเดิมแล้ว ${retries} ครั้ง` : failed)
           retries++

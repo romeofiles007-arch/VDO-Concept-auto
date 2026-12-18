@@ -14,6 +14,7 @@ import { readFileSync, writeFileSync, existsSync, mkdirSync, statSync, createRea
 import { pipeline as pipeStreams } from 'node:stream/promises'
 import { join, resolve, sep, extname } from 'node:path'
 import { ROOT, loadConfig, updateConfig, slugify } from '../pipeline/lib/config.mjs'
+import { WRITERS, writerOf } from '../extension/writer.js'
 import { topicsPrompt, scriptPrompt, parseTopics, cleanScript, GENRES, noTextOn } from '../pipeline/lib/prompts.mjs'
 import { saveScript, loadScript } from '../pipeline/lib/stage2.mjs'
 import { saveProjectReadings, readingsPanel, setUserReading } from '../pipeline/lib/readings.mjs'
@@ -207,9 +208,13 @@ export function createUi({ jobs, enqueue, lastPoll, token, port, json, readBody,
       return { state: 'idle', doing: 'ว่าง' }
     }
 
+    // ใช้ช่องเต่าช่องเดิมแสดงผู้เขียนระหว่างที่ Gemini รับงาน
+    const geminiApi = webAgent('gemini-api')
+    const gemini = geminiApi.state === 'working' ? geminiApi : webAgent('gemini')
+    const writing = gemini.state === 'working' || gemini.state === 'waiting'
     return {
       agents: [
-        { id: 'chatgpt', name: 'ChatGPT', role: 'เขียนบท · กำกับภาพ', ...webAgent('chatgpt') },
+        { id: 'chatgpt', name: writing ? (gemini === geminiApi ? 'Gemini API' : 'Gemini เว็บ') : 'ChatGPT', role: writing ? 'หัวข้อและบท' : 'เขียนบท · กำกับภาพ', ...(writing ? gemini : webAgent('chatgpt')) },
         { id: 'flow', name: 'Google Flow', role: 'วาดภาพ', ...webAgent('flow') },
         { id: 'meta', name: 'ม้าน้ำ · Kie API', role: 'ทำแอนิเมชัน', ...localAgent('meta', 'clips') },
         { id: 'voice', name: 'เสียงพากย์', role: 'ในเครื่อง', ...localAgent('voice', 'voice') },
@@ -294,7 +299,7 @@ export function createUi({ jobs, enqueue, lastPoll, token, port, json, readBody,
 
   function finishScript(text, job) {
     const { title, config } = job.payload.uiScript
-    if (!text.trim()) return { status: 'error', error: 'ChatGPT ไม่ได้ส่งบทกลับมา' }
+    if (!text.trim()) return { status: 'error', error: writerOf(config.script.writer).label + ' ไม่ได้ส่งบทกลับมา' }
     return { status: 'done', ...saveScript(config, title, text) }
   }
 
@@ -1007,6 +1012,7 @@ export function createUi({ jobs, enqueue, lastPoll, token, port, json, readBody,
             if (ART_STYLES[body.artStyle]) c.art = { ...(c.art ?? {}), style: body.artStyle }
             if (MOTION_PRESETS[body.motion]) c.render.motion = body.motion
             // ชวนคุยท้ายคลิป: 'on' (ค่าเริ่มต้น) | 'off' — ใช้กับบทที่เขียนหลังจากนี้
+            if (Object.hasOwn(WRITERS, body.writer)) c.script.writer = body.writer
             if (['on', 'off'].includes(body.engage)) c.script.engage = body.engage === 'on'
             // ตัวหนังสือในภาพช็อต: 'off' = ไม่มี (ค่าเริ่มต้น) · 'on' = มีได้ — ใช้กับ prompt ภาพที่สร้างหลังจากนี้
             // ความยาวคลิป (นาที · 0.5 = 30 วินาที) — ตั้งเวลาผลิตอ่านค่านี้ทุกคลิป แผงข้างจึงต้องส่งมาเก็บไว้ที่นี่
@@ -1055,6 +1061,8 @@ export function createUi({ jobs, enqueue, lastPoll, token, port, json, readBody,
           subtitles: SUBTITLE_STYLES[c.render.subtitles?.style] ? c.render.subtitles.style : 'off',
           pause: PAUSE_PRESETS[c.tts.pause] ? c.tts.pause : 'normal',
           motion: MOTION_PRESETS[c.render.motion] ? c.render.motion : 'off',
+          writer: writerOf(c.script.writer).id,
+          writerHasKey: hasKey('GEMINI_API_KEY'),
           engage: c.script.engage === false ? 'off' : 'on',
           imageText: noTextOn(c) ? 'off' : 'on',
           minutes: c.script.targetMinutes,
@@ -1146,7 +1154,7 @@ export function createUi({ jobs, enqueue, lastPoll, token, port, json, readBody,
           if (!['th', 'en', 'zh'].includes(titleLanguage)) return json(res, 400, { error: 'ภาษาต้องเป็น th, en หรือ zh' }), true
           config.script.titleLanguage = titleLanguage
         }
-        const job = enqueue('chatgpt', 'prompt', {
+        const job = enqueue(writerOf(config.script.writer).agent, 'prompt', {
           prompt: topicsPrompt(config),
           newChat: true,
           outDir: join(ROOT, 'projects'),
@@ -1176,7 +1184,7 @@ export function createUi({ jobs, enqueue, lastPoll, token, port, json, readBody,
           if (!(m >= 0.5 && m <= 60)) return json(res, 400, { error: 'ความยาวต้องอยู่ระหว่าง 30 วินาที - 60 นาที' }), true
           config.script.targetMinutes = m
         }
-        const job = enqueue('chatgpt', 'prompt', {
+        const job = enqueue(writerOf(config.script.writer).agent, 'prompt', {
           prompt: scriptPrompt(config, selected.title),
           newChat: true,
           outDir: join(ROOT, 'projects'),
@@ -1195,7 +1203,8 @@ export function createUi({ jobs, enqueue, lastPoll, token, port, json, readBody,
       if (req.method === 'POST' && path === '/api/cancel') {
         const job = jobs.get((await readBody(req)).id)
         // ยกเลิกได้แค่งานที่ยังไม่ถูกหยิบ — งานที่ ChatGPT กำลังพิมพ์อยู่หยุดจากฝั่งนี้ไม่ได้
-        if (job && job.status === 'queued') {
+        if (job && (job.status === 'queued' || (job.agent === 'gemini-api' && job.status === 'running'))) {
+          job.cancelled = true
           job.status = 'error'
           job.error = 'ยกเลิกแล้ว'
         }

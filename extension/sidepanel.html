@@ -450,6 +450,33 @@
     </div>
     <div class="agentBlock agentSetting" id="autoTopicBlock" data-agent="chatgpt" data-agent-label="ChatGPT">
     <div class="blockHead" data-agent-label="เต่า · ChatGPT"><span class="blockTitle">หัวข้อและบท</span></div>
+    <div class="writerSwitch" id="writerSwitch" hidden>
+      <div class="writerSwitchLabel" id="writerLabel">ใครเขียนหัวข้อและบท</div>
+      <div class="writerCards" id="clipWriter" role="group" aria-labelledby="writerLabel">
+        <button type="button" class="writerCard" data-value="chatgpt" aria-pressed="true">
+          <span class="writerIcon" aria-hidden="true">💬</span>
+          <strong>ChatGPT</strong><small>แท็บ ChatGPT</small>
+        </button>
+        <button type="button" class="writerCard" data-value="gemini-web" aria-pressed="false">
+          <span class="writerIcon" aria-hidden="true">✦</span>
+          <strong>Gemini เว็บ</strong><small>ไม่ใช้ API key</small>
+        </button>
+        <button type="button" class="writerCard" data-value="gemini" aria-pressed="false">
+          <span class="writerIcon" aria-hidden="true">🔑</span>
+          <strong>Gemini API</strong><small>ใช้ API key</small>
+        </button>
+      </div>
+      <p class="writerStatus" id="clipWriterHint" role="status"></p>
+      <div id="writerKeyRow" hidden>
+        <label for="writerGeminiKey">Gemini API key</label>
+        <div class="pickRow">
+          <input type="password" id="writerGeminiKey" placeholder="วาง API key" autocomplete="off" />
+          <button type="button" class="primary" id="saveWriterGeminiKey">บันทึก</button>
+        </div>
+        <p class="hint">ใช้คีย์เดียวกับเสียงพากย์ Gemini เก็บในไฟล์ .env ในเครื่อง</p>
+        <div id="writerKeyStatus" class="status" role="status"></div>
+      </div>
+    </div>
     <div class="pick">หัวข้อคลิป
       <div class="seg topicMode" id="autoTopicMode" role="group" aria-label="วิธีเลือกหัวข้อ">
         <button type="button" data-value="manual">✍️ พิมพ์เอง</button>
@@ -468,7 +495,7 @@
       <div class="status" id="suggestStatus" role="status" aria-live="polite"></div>
       <ul class="scoredTopics" id="scoredTopics" role="radiogroup" aria-label="หัวข้อที่ AI เสนอ"></ul>
     </div>
-    <p class="hint topicAutoHint" id="topicAutoHint" hidden>🎲 ระบบจะให้ ChatGPT เสนอ 5 หัวข้อ ให้คะแนน แล้วเลือกเรื่องที่คะแนนสูงสุดและยังไม่เคยทำ — ดูคะแนนทุกเรื่องได้ในรายละเอียดระหว่างทำงาน</p>
+    <p class="hint topicAutoHint" id="topicAutoHint" hidden>🎲 ระบบจะให้ <span data-writer-name>ChatGPT</span> เสนอ 5 หัวข้อ ให้คะแนน แล้วเลือกเรื่องที่คะแนนสูงสุดและยังไม่เคยทำ — ดูคะแนนทุกเรื่องได้ในรายละเอียดระหว่างทำงาน</p>
     <label class="pick" id="autoTitleBox">หัวข้อคลิป (แก้ได้)
       <input id="autoTitle" maxlength="200" placeholder="เช่น ถ้าคุณตกลงไปในหลุมดำ จะเกิดอะไรขึ้น" autocomplete="off" />
     </label>
@@ -611,7 +638,7 @@
 
   <section class="step agentSetting" id="topicSection" data-agent="chatgpt" data-agent-label="ChatGPT" aria-label="ขั้นที่ 1 หัวข้อ">
     <h2 data-agent-label="เต่า · ChatGPT"><span class="stepNo" aria-hidden="true">1</span>หัวข้อ</h2>
-    <p class="lede">สั่ง ChatGPT คิดหัวข้อ viral 5 ข้อตาม Blueprint แล้วคลิกเลือก</p>
+    <p class="lede">สั่ง <span data-writer-name>ChatGPT</span> คิดหัวข้อ viral 5 ข้อตาม Blueprint แล้วคลิกเลือก</p>
     <label class="pick" for="manualTopicGenre">หมวดเนื้อหา
       <select id="manualTopicGenre" aria-label="หมวดคลิปสำหรับทำทีละขั้น"></select>
     </label>
@@ -633,7 +660,7 @@
       <button class="stop" id="stopTopics" disabled>■ หยุด</button>
     </div>
     <div class="status" id="topicsStatus" role="status" aria-live="polite"></div>
-    <details id="topicsRawBox" hidden><summary>คำตอบดิบจาก ChatGPT</summary><pre id="topicsRaw"></pre></details>
+    <details id="topicsRawBox" hidden><summary>คำตอบดิบจาก AI</summary><pre id="topicsRaw"></pre></details>
     <p class="question" id="question" hidden>คลิกเลือกหัวข้อที่อยากทำ</p>
     <ul class="list" id="topicList" role="radiogroup" aria-label="หัวข้อ"></ul>
   </section>
@@ -654,7 +681,7 @@
       <button class="stop" id="stopScript" disabled>■ หยุด</button>
     </div>
     <div class="status" id="scriptStatus" role="status" aria-live="polite" style="margin-top:8px"></div>
-    <details id="scriptRawBox" hidden><summary>คำตอบดิบจาก ChatGPT</summary><pre id="scriptRaw"></pre></details>
+    <details id="scriptRawBox" hidden><summary>คำตอบดิบจาก AI</summary><pre id="scriptRaw"></pre></details>
     <div id="scriptResult" hidden>
       <div class="facts">ประมาณ <b id="estMinutes"></b> (เป้า <span id="target"></span>)</div>
       <p class="warn" id="offTarget" hidden>ความยาวห่างจากเป้าเกิน 25% — ลองกดเขียนใหม่</p>
