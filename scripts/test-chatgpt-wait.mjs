@@ -91,7 +91,7 @@ const BAR = '[class*="turn-action-controls"]'
  * page: ฉากจำลอง — stream = กี่วิกว่าข้อความจะพิมพ์ครบ · bar = แถบปุ่มโผล่ตอนจบไหม · stopForever = ปุ่มหยุดค้าง
  * answer = ข้อความคำตอบ · thinkingOnly = ค้างที่หัว "Thinking…" ไม่ตอบ · swapPath = id ชั่วคราว → จริง
  */
-function makePage({ stream = 20, bar = true, stopForever = false, answer = 'ก'.repeat(600), thinkingOnly = false, swapPath = true } = {}) {
+function makePage({ stream = 20, bar = true, stopForever = false, answer = 'ก'.repeat(600), thinkingOnly = false, swapPath = true, mixedLayout = false } = {}) {
   let now = 1_000_000
   const location = { pathname: '/', href: 'https://chatgpt.com/' }
   const main = new El(['main'])
@@ -124,6 +124,7 @@ function makePage({ stream = 20, bar = true, stopForever = false, answer = 'ก'
     turn = new El([])
     turn.add(new El([HEAD], { text: 'ChatGPT said:' }))
     group.add(user, turn)
+    if (mixedLayout) user.sels.add('div[data-testid^="conversation-turn"]')
     main.add(group)
     input.textContent = ''
     location.pathname = swapPath ? '/c/local-chatgpt%3A71c8f16d-83fa-4a59-afcd-2674c20ea864' : '/c/6b084944-2ca0-83ec-b09c-c499ea864e06'
@@ -173,7 +174,7 @@ function makePage({ stream = 20, bar = true, stopForever = false, answer = 'ก'
   }
 }
 
-async function run(page, { prompt = 'นี่คือ prompt ทดสอบของธรรมะ Auto '.repeat(10), progressLog = [] } = {}) {
+async function run(page, { prompt = 'นี่คือ prompt ทดสอบของธรรมะ Auto '.repeat(10), progressLog = [], manualTopics = false } = {}) {
   let listener = null
   let heartbeatGetter = null
   const result = {}
@@ -231,6 +232,10 @@ async function run(page, { prompt = 'นี่คือ prompt ทดสอบ�
   vm.runInContext(`${selectorsSrc}\nglobalThis.SELECTORS = SELECTORS; globalThis.pick = pick; globalThis.pickAll = typeof pickAll === 'function' ? pickAll : undefined`, ctx)
   vm.runInContext(source, ctx)
   const started = page.now()
+  if (manualTopics) {
+    const reply = await new Promise(resolve => listener({ type: 'ASK', prompt, newChat: false, expectTopicTable: true }, {}, resolve))
+    return { text: reply.text, error: reply.error, secs: Math.round((page.now() - started) / 1000) }
+  }
   await new Promise((resolve) => listener({ type: 'RUN_JOB', job: { id: 'job-1', kind: 'prompt', payload: { prompt, newChat: true } } }, {}, resolve))
   return { text: result.RESULT?.text ?? null, error: result.ERROR?.message ?? null, secs: Math.round((page.now() - started) / 1000), progressLog }
 }
@@ -287,6 +292,23 @@ await check('หัว "Thinking" สั้นๆ นิ่งนาน → ไ�
 await check('คำตอบสั้น (< 200) ที่แถบปุ่มโผล่ปกติ → ยังรับได้ทางปกติ', async () => {
   const r = await run(makePage({ answer: 'ข'.repeat(120) }))
   assert(r.text?.length === 120, `ได้ข้อความ ${r.text?.length} · ${r.error}`)
+})
+
+const topicRows = ['| # | Video Title | Genre |', '| --- | --- | --- |',
+  ...Array.from({ length: 5 }, (_, index) => `| ${index + 1} | เรื่องที่ ${index + 1} | ตลก |`)]
+await check('ขอหัวข้อแบบทำทีละขั้นแล้วขึ้นตารางสั้นครบห้าแถว → รับได้แม้ไม่มีปุ่มคัดลอกและปุ่มหยุดค้าง', async () => {
+  const answer = topicRows.join('\n')
+  assert(answer.length < 200, 'ตารางทดสอบต้องสั้นกว่าเกณฑ์เดิม')
+  const r = await run(makePage({ answer, bar: false, stopForever: true, mixedLayout: true }), {
+    prompt: 'ขอห้าหัวข้อพร้อมคำแนะนำเพิ่มเติม', manualTopics: true,
+  })
+  assert(r.text === answer, `ตารางไม่ครบหรือไม่ได้รับคำตอบ: ${r.error}`)
+  assert(r.secs < 60, `ใช้เวลา ${r.secs} วิ`)
+})
+await check('ตารางมีสี่แถวและเว็บค้าง → แจ้งหมดเวลาโดยไม่ยอมรับตารางที่ยังไม่ครบ', async () => {
+  const answer = topicRows.slice(0, -1).join('\n')
+  const r = await run(makePage({ answer, bar: false, stopForever: true }), { manualTopics: true })
+  assert(!r.text && /ตารางหัวข้อ.*300/.test(r.error ?? ''), `ควรแจ้งหมดเวลารอหัวข้อ: ${r.error}`)
 })
 
 console.log(failed ? `\nล้ม ${failed} ข้อ` : '\nผ่านทุกข้อ')

@@ -57,8 +57,10 @@ async function startNewChat() {
  */
 const NEW_HEAD = 'h4[data-conversation-role="assistant"]'
 const assistantTurns = () => {
-  const old = pickAll(S.assistantTurns)
-  return old.length ? old : [...document.querySelectorAll(NEW_HEAD)].map((h) => h.parentElement)
+  const old = document.querySelectorAll('[data-message-author-role="assistant"]')
+  const headed = [...document.querySelectorAll(NEW_HEAD)].map(h => h.parentElement)
+    .filter(turn => ![...old].some(message => turn.contains(message)))
+  return [...old, ...headed].sort((a, b) => a === b ? 0 : a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1)
 }
 const userTurns = () => [...document.querySelectorAll('[data-message-author-role="user"], [data-user-message-bubble]')]
 // คำตอบที่อ้างไฟล์แนบของ prompt ยาวจะมีป้าย "Pasted text" แทรกท้ายประโยค — ไม่ใช่เนื้อคำตอบ
@@ -89,7 +91,7 @@ function turnText(turn) {
 }
 function turnFinished(turn) {
   const old = turn.closest('article, [data-testid^="conversation-turn"]')
-  if (old) return !!pick(S.copyButton, old)
+  if (old && pick(S.copyButton, old)) return true
   // กล่องกลุ่มอยู่เหนือคำตอบ 2-3 ชั้น (แต่ละบทสนทนาไม่เท่ากัน) — ไล่ขึ้นไปหาชั้นที่มีแถบปุ่มเป็นลูกตรง
   // ปุ่มไม่มี data-testid · ป้ายเปลี่ยนตามภาษา (Copy / คัดลอก) — ป้ายไม่ตรงก็ยังนับแถบปุ่มแทน:
   // แถบใต้คำตอบมีปุ่ม Copy · Rate · Read aloud · Share · Regenerate · More (6 ปุ่ม) และโผล่เมื่อตอบจบเท่านั้น
@@ -191,7 +193,13 @@ async function clearComposer(input) {
   if (left) throw new Error(`ช่องพิมพ์ของ ChatGPT มีไฟล์แนบค้างอยู่ ${left} ไฟล์ที่เอาออกไม่ได้ — ลบในแท็บ ChatGPT เองแล้วสั่งใหม่`)
 }
 
-async function runPrompt(prompt, { newChat = true, attachments = [] } = {}) {
+// สำหรับขั้นหาหัวข้อแบบทำทีละขั้น ให้รับตารางครบห้าแถวได้แม้เว็บไม่แสดงแถบปุ่ม
+function hasCompleteTopicTable(text) {
+  const rows = [...text.matchAll(/^\|?[^\S\r\n]*([1-5])[^\S\r\n]*[|\t][^\S\r\n]*([^|\t\r\n]+)[|\t]([^|\t\r\n]+?)[^\S\r\n]*\|?[^\S\r\n]*$/gm)]
+  return rows.length === 5 && rows.every((row, index) => Number(row[1]) === index + 1 && row[2].trim() && row[3].trim())
+}
+
+async function runPrompt(prompt, { newChat = true, attachments = [], expectTopicTable = false } = {}) {
   if (newChat) await startNewChat()
 
   const input = await waitFor(() => pick(S.input), { label: 'ช่องพิมพ์ของ ChatGPT' })
@@ -297,6 +305,10 @@ async function runPrompt(prompt, { newChat = true, attachments = [] } = {}) {
         // แถบปุ่มใต้คำตอบขึ้นแล้ว (โผล่เมื่อตอบจบเท่านั้น) + ข้อความนิ่ง 15 วิ = จบ แม้ปุ่มหยุดค้าง
         const quietSec = Math.round((Date.now() - textSince) / 1000)
         if (done && current && quietSec >= DONE_QUIET_SEC) return (fallback = 'แถบปุ่มขึ้นแล้วแต่ปุ่มหยุดยังค้าง'), true
+        if (expectTopicTable && quietSec >= DONE_QUIET_SEC && hasCompleteTopicTable(current)) {
+          fallback = 'ตารางหัวข้อครบห้าแถวและข้อความหยุดเปลี่ยนแล้ว'
+          return true
+        }
         // หาแถบปุ่มใต้คำตอบไม่เจอ: ไม่มีปุ่มหยุด + นิ่ง 90 วิ · หรือนิ่ง 4 นาทีแม้ปุ่มหยุดค้าง
         // ต้องยาว ≥ 200 ตัวอักษร — หัว "Thinking…" ช่วงคิดนานนิ่งได้หลายนาทีแต่สั้น ไม่เอาไปเป็นคำตอบ
         const long = current.length >= 200
@@ -304,7 +316,7 @@ async function runPrompt(prompt, { newChat = true, attachments = [] } = {}) {
         if (long && quietSec >= 240) return (fallback = 'ปุ่มหยุดยังอยู่'), true
         return false
       },
-      { timeout: 30 * 60_000, interval: 1000, label: 'ChatGPT ตอบจบ' },
+      { timeout: expectTopicTable ? 5 * 60_000 : 30 * 60_000, interval: 1000, label: expectTopicTable ? 'ChatGPT ส่งตารางหัวข้อ' : 'ChatGPT ตอบจบ' },
     )
     await sleep(1500)
     if (lastTurnText() === lastText && (fallback || !pick(S.stop))) break
@@ -339,7 +351,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   }
   if (msg.type === 'ASK') {
     stopped = false
-    runPrompt(msg.prompt, { newChat: msg.newChat ?? true, attachments: msg.attachments ?? [] })
+    runPrompt(msg.prompt, { newChat: msg.newChat ?? true, attachments: msg.attachments ?? [], expectTopicTable: msg.expectTopicTable === true })
       .then((text) => sendResponse({ ok: true, text }))
       .catch((err) => sendResponse({ ok: false, error: String(err.message) }))
     return true

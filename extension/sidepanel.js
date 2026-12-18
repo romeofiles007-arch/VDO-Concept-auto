@@ -102,9 +102,9 @@ let writerRequest = null
 let fallbackActive = false
 
 // Gemini ใช้คิวเดียวกับงานอัตโนมัติ เพื่อไม่ให้สองงานโหลดแท็บเดียวกันทับกัน
-async function askWriter(prompt) {
+async function askWriter(prompt, options) {
   const writer = selectedWriter()
-  if (writer.agent === 'chatgpt') return askChatGPT(prompt)
+  if (writer.agent === 'chatgpt') return askChatGPT(prompt, undefined, options)
   if (writer.agent === 'gemini-api' && !clip?.writerHasKey) throw new Error('ใส่ Gemini API key ในเมนูหัวข้อและบทก่อน')
   return askGemini(writer, applyAiInstructions(prompt, await aiNotes.flush()))
 }
@@ -145,12 +145,12 @@ async function stopWriting(keys) {
   await Promise.all(Object.values(tabs).filter(Boolean).map((id) => chrome.tabs.sendMessage(id, { type: 'STOP' }).catch(() => {})))
 }
 
-async function askChatGPT(prompt, attachments) {
+async function askChatGPT(prompt, attachments, options) {
   prompt = applyAiInstructions(prompt, await aiNotes.flush())
   // บอก background ให้พักงาน ChatGPT จาก bridge ระหว่างนี้ (หมดอายุเองใน 20 นาทีกันค้าง)
   await chrome.storage.session.set({ chatAskUntil: Date.now() + 20 * 60_000 })
   try {
-    return await askChatGPTNow(prompt, attachments)
+    return await askChatGPTNow(prompt, attachments, options)
   } catch (err) {
     if (stopRequested || !chatQuotaReached(err.message)) throw err
     fallbackActive = true
@@ -161,18 +161,18 @@ async function askChatGPT(prompt, attachments) {
   }
 }
 
-async function askChatGPTNow(prompt, attachments) {
+async function askChatGPTNow(prompt, attachments, options) {
   const tab = await serviceTab('chatgpt')
   try {
-    return await askOnTab(tab.id, prompt, attachments)
+    return await askOnTab(tab.id, prompt, attachments, options)
   } finally {
     await releaseServiceTab('chatgpt')
   }
 }
 
-async function askOnTab(tabId, prompt, attachments) {
+async function askOnTab(tabId, prompt, attachments, { expectTopicTable = false } = {}) {
   stopIfRequested()
-  const send = () => chrome.tabs.sendMessage(tabId, { type: 'ASK', prompt, newChat: false, attachments })
+  const send = () => chrome.tabs.sendMessage(tabId, { type: 'ASK', prompt, newChat: false, attachments, expectTopicTable })
   let res = await send().catch(() => null)
   if (!res) {
     stopIfRequested()
@@ -231,7 +231,7 @@ $('askTopics').addEventListener('click', async () => {
   $('topicsRawBox').hidden = true
   try {
     const text = await withBusy('topicsStatus', selectedWriter().label + ' กำลังคิดหัวข้อ', async () =>
-      askWriter(topicsPrompt(await blueprint(), { titleLanguage: S.titleLanguage, genre: S.genre })),
+      askWriter(topicsPrompt(await blueprint(), { titleLanguage: S.titleLanguage, genre: S.genre }), { expectTopicTable: true }),
     )
     const topics = parseTopics(text)
     if (!topics.length) {
