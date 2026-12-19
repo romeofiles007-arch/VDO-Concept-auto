@@ -1,3 +1,4 @@
+import { parseTopics } from '../extension/prompts.js'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
@@ -7,11 +8,13 @@ const extension = file => readFileSync(new URL('../extension/' + file, import.me
 const common = extension('content-common.js')
 const gemini = extension('content-gemini.js')
 
-function mockResponse({ count = 5, staleStop = false, copy = false } = {}) {
+function mockResponse({ count = 5, staleStop = false, copy = false, detached = false, numbered = true, old = false, user = false } = {}) {
   let now = 0
   const rows = [['#', 'Video Title', 'Genre'], ...Array.from({ length: count }, (_, index) =>
     [String(index + 1), 'ชื่อหัวข้อที่ ' + (index + 1), 'ตลก'])]
+  if (!numbered) for (const row of rows) row.shift()
   const table = {
+    closest: () => user ? {} : null,
     innerText: rows.map(row => row.join('\t')).join('\n'),
     rows: rows.map(row => ({ cells: row.map(innerText => ({ innerText })) })),
   }
@@ -22,7 +25,7 @@ function mockResponse({ count = 5, staleStop = false, copy = false } = {}) {
   }
   const context = vm.createContext({
     Date: { now: () => now },
-    document: { querySelectorAll: () => staleStop ? [button('Stop response')] : [] },
+    document: { querySelectorAll: selector => selector === 'table' ? [table] : staleStop ? [button('Stop response')] : [] },
     chrome: { runtime: { onMessage: { addListener() {} } } },
   })
   vm.runInContext(common, context)
@@ -31,7 +34,7 @@ function mockResponse({ count = 5, staleStop = false, copy = false } = {}) {
     throw new Error('หมดเวลารอ ' + label)
   }
   vm.runInContext(gemini.replace(/\}\)\(\)\s*$/, 'globalThis.waitForGeminiResponse = waitForResponse\n})()'), context)
-  return { wait: expectTopics => context.waitForGeminiResponse(() => [response], expectTopics), elapsed: () => now }
+  return { wait: expectTopics => context.waitForGeminiResponse(() => detached ? [] : [response], expectTopics, new Set(old ? [table] : [])), elapsed: () => now }
 }
 
 test('Gemini ตาราง HTML ครบห้าแถวและไม่มีปุ่มคัดลอก → คืนหัวข้อเมื่อข้อความนิ่ง', async () => {
@@ -48,7 +51,7 @@ test('Gemini ตารางครบและปุ่มหยุดค้า�
 
 test('Gemini ตารางสี่แถวที่ยังไม่มีสัญญาณว่าตอบจบ → ไม่รับเป็นผลสำเร็จ', async () => {
   const page = mockResponse({ count: 4 })
-  await assert.rejects(page.wait(true), /หมดเวลารอ Gemini ส่งตารางหัวข้อ/)
+  await assert.rejects(page.wait(true), /หมดเวลารอ Gemini ส่งตารางหัวข้อ.*5 แถว × 3 ช่อง/)
   assert.ok(page.elapsed() <= 301_000)
 })
 
@@ -85,5 +88,21 @@ test('แผงข้างส่งรูปแบบตารางไปท�
     assert.equal(job.agent, 'gemini')
     assert.equal(job.payload.expectTopicTable, true)
     assert.match(job.payload.prompt, /คำแนะนำจากลูกค้า/)
+  }
+})
+
+for (const numbered of [true, false]) {
+  test('Gemini ตารางอยู่นอก model-response มีเลขลำดับ=' + numbered, async () => {
+    const page = mockResponse({ detached: true, numbered })
+    const topics = parseTopics(await page.wait(true))
+    assert.equal(topics.length, 5)
+    assert.deepEqual(topics[4], { n: 5, title: 'ชื่อหัวข้อที่ 5' })
+    assert.equal(page.elapsed(), 15_000)
+  })
+}
+
+test('Gemini ไม่หยิบตารางเก่าหรือตารางในคำถามมาใช้', async () => {
+  for (const options of [{ old: true }, { user: true }]) {
+    await assert.rejects(mockResponse({ detached: true, ...options }).wait(true), /หมดเวลารอ/)
   }
 })

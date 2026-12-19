@@ -172,6 +172,7 @@ async function runPrompt(prompt, { newChat = true, attachments: images, expectTo
   guard()
   await sleep(500)
 
+  const oldTables = expectTopicTable ? new Set(document.querySelectorAll('table')) : null
   const oldResponses = new Set(responses())
   const oldQueries = new Set(queries())
   const newResponses = () => responses().filter((r) => !oldResponses.has(r))
@@ -186,10 +187,34 @@ async function runPrompt(prompt, { newChat = true, attachments: images, expectTo
   }
   guard()
   if (!sent) throw new Error('ส่งข้อความไป Gemini ไม่สำเร็จ — ดูที่แท็บ Gemini แล้วสั่งใหม่')
-  return waitForResponse(newResponses, expectTopicTable)
+  return waitForResponse(newResponses, expectTopicTable, oldTables)
 }
 
-async function waitForResponse(newResponses, expectTopicTable) {
+// Gemini อาจแยกตารางออกจาก message-content หรือไม่ใส่คอลัมน์ลำดับ
+function latestTopicTable(oldTables) {
+  return [...document.querySelectorAll('table')].filter(t =>
+    !oldTables.has(t) && !t.closest('user-query, rich-textarea, [contenteditable="true"]')).at(-1)
+}
+
+function readTopicTable(oldTables) {
+  const table = latestTopicTable(oldTables)
+  if (!table) return ''
+  const rows = [...table.rows].map(row => [...row.cells].map(cell =>
+    cell.innerText.replace(/[\u200b-\u200f\ufeff]/g, '').replace(/\s+/g, ' ').replace(/\|/g, '/').trim()))
+  const header = rows.length === 6 ? rows.shift() : null
+  if (rows.length !== 5) return ''
+  const numbered = /^[#*\s]*0?1[.)*]*$/.test(rows[0][0])
+  if (!numbered && !(header && /title|หัวข้อ|ชื่อเรื่อง|标题/i.test(header[0]))) return ''
+  const lines = []
+  for (const [i, cells] of rows.entries()) {
+    if (numbered && Number(cells.shift()?.replace(/^[#*\s]+|[.)*]+$/g, '')) !== i + 1) return ''
+    if (cells.length < 2 || !cells[0] || !cells[1]) return ''
+    lines.push('| ' + (i + 1) + ' | ' + cells[0] + ' | ' + cells[1] + ' |')
+  }
+  return lines.join('\n')
+}
+
+async function waitForResponse(newResponses, expectTopicTable, oldTables) {
   // ตอบจบ = ปุ่มคัดลอกโผล่ + ไม่มีปุ่มหยุด + ข้อความนิ่ง 4 วิ (โหมดคิดพิมพ์เป็นช่วงๆ)
   const STABLE_MS = 4000
   let lastText = ''
@@ -197,7 +222,7 @@ async function waitForResponse(newResponses, expectTopicTable) {
   let textChangedAt = stableSince
   await waitFor(() => {
     const last = newResponses().at(-1)
-    const current = responseText(last)
+    const current = (expectTopicTable && readTopicTable(oldTables)) || responseText(last)
     if (current !== lastText) textChangedAt = Date.now()
     const stop = stopButton()
     if (current !== lastText || stop) {
@@ -209,9 +234,16 @@ async function waitForResponse(newResponses, expectTopicTable) {
     // ตารางหัวข้อที่ครบและนิ่งแล้วใช้ได้ แม้ UI ไม่แสดงปุ่มคัดลอกหรือปุ่มหยุดค้าง
     if (expectTopicTable && Date.now() - textChangedAt >= 15_000 && bridgeHelpers.hasCompleteTopicTable(current)) return true
     return finished(last) && current && Date.now() - stableSince >= STABLE_MS
-  }, { timeout: (expectTopicTable ? 5 : 20) * 60_000, interval: 1000, label: expectTopicTable ? 'Gemini ส่งตารางหัวข้อ' : 'Gemini ตอบจบ' })
+  }, { timeout: (expectTopicTable ? 5 : 20) * 60_000, interval: 1000, label: expectTopicTable ? 'Gemini ส่งตารางหัวข้อ' : 'Gemini ตอบจบ' }).catch(err => {
+    if (expectTopicTable && err.message.includes('Gemini ส่งตารางหัวข้อ')) {
+      const table = latestTopicTable(oldTables)
+      const size = table ? table.rows.length + ' แถว × ' + (table.rows[0]?.cells.length ?? 0) + ' ช่อง' : 'ไม่พบตารางใหม่'
+      throw new Error(err.message + ' (พบคำตอบ ' + newResponses().length + ' ชุด · ' + size + ' · อ่านได้ ' + lastText.length + ' ตัวอักษร)')
+    }
+    throw err
+  })
 
-  const text = responseText(newResponses().at(-1))
+  const text = lastText
   if (!text) throw new Error('ข้อความตอบกลับของ Gemini ว่าง')
   const failed = geminiError(text)
   if (failed) throw new Error(failed)
