@@ -160,13 +160,23 @@ function pageState() {
   return `${why} [${location.host}${location.pathname} · คำตอบเดิม ${responses().length} · ช่องพิมพ์ rich-textarea ${document.querySelectorAll('rich-textarea').length} · contenteditable ${editable} · "${document.title.slice(0, 40)}"]`
 }
 
-async function runPrompt(prompt, { newChat = true, attachments: images, expectTopicTable = false } = {}) {
+const NARRATION_END = '[[END_NARRATION]]'
+function narrationBody(text) {
+  if (!text.endsWith('\n' + NARRATION_END)) return ''
+  return text.slice(0, -NARRATION_END.length).trim()
+}
+
+async function runPrompt(prompt, { newChat = true, attachments: images, expectTopicTable = false, expectNarration = false } = {}) {
   // หน้าโหลดเสร็จแล้วยังไม่ล็อกอิน → บอกเลย ไม่ต้องรอหาช่องพิมพ์ 40 วิ
   if (await waitFor(() => editor() || (document.readyState === 'complete' && signedOut() && document.querySelector('a, button')), { timeout: 20_000, label: 'หน้า Gemini' }).then(() => !editor() && signedOut(), () => signedOut())) {
     throw new Error(NOT_SIGNED_IN)
   }
   if (signedOut()) throw new Error(NOT_SIGNED_IN)
   if (newChat) await startNewChat()
+  if (expectNarration) {
+    prompt += '\n\nเมื่อเขียนบทพากย์และรายการคำอ่าน (ถ้ามี) ครบแล้ว ให้ใส่ ' + NARRATION_END +
+      ' ตรงตามนี้บนบรรทัดสุดท้ายแยกต่างหาก โดยไม่ใส่ Markdown หรือข้อความหลังบรรทัดนี้'
+  }
   await fillPrompt(prompt, images)
   await waitFor(() => sendButton() && !sendButton().disabled && sendButton().getAttribute('aria-disabled') !== 'true', { timeout: 60_000, label: 'ปุ่มส่งของ Gemini พร้อม' }).catch(() => null)
   guard()
@@ -187,7 +197,7 @@ async function runPrompt(prompt, { newChat = true, attachments: images, expectTo
   }
   guard()
   if (!sent) throw new Error('ส่งข้อความไป Gemini ไม่สำเร็จ — ดูที่แท็บ Gemini แล้วสั่งใหม่')
-  return waitForResponse(newResponses, expectTopicTable, oldTables)
+  return waitForResponse(newResponses, expectTopicTable, oldTables, expectNarration)
 }
 
 // Gemini อาจแยกตารางออกจาก message-content หรือไม่ใส่คอลัมน์ลำดับ
@@ -214,7 +224,7 @@ function readTopicTable(oldTables) {
   return lines.join('\n')
 }
 
-async function waitForResponse(newResponses, expectTopicTable, oldTables) {
+async function waitForResponse(newResponses, expectTopicTable, oldTables, expectNarration = false) {
   // ตอบจบ = ปุ่มคัดลอกโผล่ + ไม่มีปุ่มหยุด + ข้อความนิ่ง 4 วิ (โหมดคิดพิมพ์เป็นช่วงๆ)
   const STABLE_MS = 4000
   let lastText = ''
@@ -233,17 +243,22 @@ async function waitForResponse(newResponses, expectTopicTable, oldTables) {
     if (failed && !stop && Date.now() - stableSince > 6000) throw new Error(failed)
     // ตารางหัวข้อที่ครบและนิ่งแล้วใช้ได้ แม้ UI ไม่แสดงปุ่มคัดลอกหรือปุ่มหยุดค้าง
     if (expectTopicTable && Date.now() - textChangedAt >= 15_000 && bridgeHelpers.hasCompleteTopicTable(current)) return true
-    return finished(last) && current && Date.now() - stableSince >= STABLE_MS
-  }, { timeout: (expectTopicTable ? 5 : 20) * 60_000, interval: 1000, label: expectTopicTable ? 'Gemini ส่งตารางหัวข้อ' : 'Gemini ตอบจบ' }).catch(err => {
+    if (expectNarration && narrationBody(current) && Date.now() - textChangedAt >= STABLE_MS) return true
+    return finished(last) && current && current !== NARRATION_END && Date.now() - stableSince >= STABLE_MS
+  }, { timeout: (expectTopicTable ? 5 : 20) * 60_000, interval: 1000, label: expectTopicTable ? 'Gemini ส่งตารางหัวข้อ' : expectNarration ? 'Gemini เขียนบทพากย์จบ' : 'Gemini ตอบจบ' }).catch(err => {
     if (expectTopicTable && err.message.includes('Gemini ส่งตารางหัวข้อ')) {
       const table = latestTopicTable(oldTables)
       const size = table ? table.rows.length + ' แถว × ' + (table.rows[0]?.cells.length ?? 0) + ' ช่อง' : 'ไม่พบตารางใหม่'
       throw new Error(err.message + ' (พบคำตอบ ' + newResponses().length + ' ชุด · ' + size + ' · อ่านได้ ' + lastText.length + ' ตัวอักษร)')
     }
+    if (expectNarration && err.message.includes('Gemini เขียนบทพากย์จบ')) {
+      throw new Error(err.message + ' (พบคำตอบ ' + newResponses().length + ' ชุด · อ่านได้ ' + lastText.length +
+        ' ตัวอักษร · ปุ่มหยุด ' + (stopButton() ? 'ยังแสดง' : 'ไม่แสดง') + ')')
+    }
     throw err
   })
 
-  const text = lastText
+  const text = (expectNarration && narrationBody(lastText)) || lastText
   if (!text) throw new Error('ข้อความตอบกลับของ Gemini ว่าง')
   const failed = geminiError(text)
   if (failed) throw new Error(failed)

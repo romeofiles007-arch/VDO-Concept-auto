@@ -109,7 +109,7 @@ async function askWriter(prompt, options) {
   return askGemini(writer, applyAiInstructions(prompt, await aiNotes.flush()), options)
 }
 
-async function askGemini(writer, prompt, { attachments, expectTopicTable = false } = {}) {
+async function askGemini(writer, prompt, { attachments, expectTopicTable = false, expectNarration = false } = {}) {
   stopIfRequested()
   const controller = new AbortController()
   writerRequest = controller
@@ -117,7 +117,7 @@ async function askGemini(writer, prompt, { attachments, expectTopicTable = false
   try {
     app = await localApp()
     controller.signal.throwIfAborted()
-    const job = await api(app, '/enqueue', { agent: writer.agent, kind: 'prompt', payload: { prompt, newChat: true, attachments, expectTopicTable } })
+    const job = await api(app, '/enqueue', { agent: writer.agent, kind: 'prompt', payload: { prompt, newChat: true, attachments, expectTopicTable, expectNarration } })
     id = job.id
     chrome.runtime.sendMessage({ type: 'WAKE' }).catch(() => {})
     const deadline = Date.now() + 25 * 60_000
@@ -267,7 +267,7 @@ async function writeScript() {
   const opts = { genre: S.genre, language: S.language, targetMinutes: S.minutes, wordsPerMinute: WORDS_PER_MINUTE, engage: clip?.engage !== 'off' }
   try {
     const text = await withBusy('scriptStatus', selectedWriter().label + ' กำลังเขียนบท (บทยาว ใช้เวลาหลายนาที)', async () =>
-      askWriter(scriptPrompt(await blueprint(), S.selected.title, opts)),
+      askWriter(scriptPrompt(await blueprint(), S.selected.title, opts), { expectNarration: true }),
     )
     const script = cleanScript(text)
     if (!script) {

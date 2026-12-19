@@ -8,7 +8,7 @@ const extension = file => readFileSync(new URL('../extension/' + file, import.me
 const common = extension('content-common.js')
 const gemini = extension('content-gemini.js')
 
-function mockResponse({ count = 5, staleStop = false, copy = false, detached = false, numbered = true, old = false, user = false } = {}) {
+function mockResponse({ count = 5, staleStop = false, copy = false, detached = false, numbered = true, old = false, user = false, narration = null } = {}) {
   let now = 0
   const rows = [['#', 'Video Title', 'Genre'], ...Array.from({ length: count }, (_, index) =>
     [String(index + 1), 'ชื่อหัวข้อที่ ' + (index + 1), 'ตลก'])]
@@ -20,7 +20,9 @@ function mockResponse({ count = 5, staleStop = false, copy = false, detached = f
   }
   const button = name => ({ offsetParent: {}, getAttribute: () => name })
   const response = {
-    querySelector: () => ({ innerText: table.innerText, querySelectorAll: () => [table] }),
+    querySelector: () => narration
+      ? { innerText: narration(now), querySelectorAll: () => [] }
+      : { innerText: table.innerText, querySelectorAll: () => [table] },
     querySelectorAll: () => copy ? [button('Copy response')] : [],
   }
   const context = vm.createContext({
@@ -34,7 +36,7 @@ function mockResponse({ count = 5, staleStop = false, copy = false, detached = f
     throw new Error('หมดเวลารอ ' + label)
   }
   vm.runInContext(gemini.replace(/\}\)\(\)\s*$/, 'globalThis.waitForGeminiResponse = waitForResponse\n})()'), context)
-  return { wait: expectTopics => context.waitForGeminiResponse(() => detached ? [] : [response], expectTopics, new Set(old ? [table] : [])), elapsed: () => now }
+  return { wait: (expectTopics, expectNarration) => context.waitForGeminiResponse(() => detached ? [] : [response], expectTopics, new Set(old ? [table] : []), expectNarration), elapsed: () => now }
 }
 
 test('Gemini ตาราง HTML ครบห้าแถวและไม่มีปุ่มคัดลอก → คืนหัวข้อเมื่อข้อความนิ่ง', async () => {
@@ -61,7 +63,7 @@ test('Gemini ใช้การตรวจคำตอบปกติกับ�
   assert.equal(page.elapsed(), 4000)
 })
 
-test('แผงข้างส่งรูปแบบตารางไปทั้ง Gemini ที่เลือกเองและ Gemini ที่รับช่วงต่อ', async () => {
+test('แผงข้างส่งตัวเลือกชนิดคำตอบไปทั้ง Gemini ที่เลือกเองและ Gemini ที่รับช่วงต่อ', async () => {
   const source = extension('sidepanel.js')
   const start = source.indexOf('async function askWriter(')
   const end = source.indexOf('async function askChatGPTNow(', start)
@@ -80,13 +82,14 @@ test('แผงข้างส่งรูปแบบตารางไปท�
     encodeURIComponent,
   })
   vm.runInContext(source.slice(start, end), ctx)
-  const options = { expectTopicTable: true }
+  const options = { expectTopicTable: true, expectNarration: true }
   await ctx.askWriter('หาหัวข้อ', options)
   await ctx.askChatGPT('หาหัวข้อ', undefined, options)
   assert.equal(jobs.length, 2)
   for (const job of jobs) {
     assert.equal(job.agent, 'gemini')
     assert.equal(job.payload.expectTopicTable, true)
+    assert.equal(job.payload.expectNarration, true)
     assert.match(job.payload.prompt, /คำแนะนำจากลูกค้า/)
   }
 })
@@ -105,4 +108,25 @@ test('Gemini ไม่หยิบตารางเก่าหรือตา�
   for (const options of [{ old: true }, { user: true }]) {
     await assert.rejects(mockResponse({ detached: true, ...options }).wait(true), /หมดเวลารอ/)
   }
+})
+
+test('Gemini คืนบทพากย์เมื่อเจอบรรทัดปิดท้าย แม้ไม่มีปุ่มคัดลอกหรือปุ่มหยุดค้าง', async () => {
+  const body = 'บทพากย์บรรทัดแรก\nบทพากย์บรรทัดสุดท้าย\n\nคำอ่าน:\nGemini = เจมิไน'
+  for (const staleStop of [false, true]) {
+    const page = mockResponse({ staleStop, narration: now => now < 28_000 ? 'บทพากย์บรรทัดแรก' : body + '\n[[END_NARRATION]]' })
+    assert.equal(await page.wait(false, true), body)
+    assert.equal(page.elapsed(), 32_000)
+  }
+})
+
+test('Gemini ยังรอเมื่อมีบทบางส่วนกับปุ่มหยุด แต่ไม่มีบรรทัดปิดท้าย', async () => {
+  const page = mockResponse({ staleStop: true, narration: () => 'บทพากย์ที่ยังเขียนไม่จบ' })
+  await assert.rejects(page.wait(false, true), /Gemini เขียนบทพากย์จบ.*พบคำตอบ 1 ชุด.*ปุ่มหยุด ยังแสดง/)
+})
+
+test('Gemini รับบทที่ไม่มีบรรทัดปิดท้ายเมื่อเว็บแสดงว่าตอบจบ', async () => {
+  const body = 'บทพากย์ที่เขียนเสร็จแล้ว'
+  const page = mockResponse({ copy: true, narration: () => body })
+  assert.equal(await page.wait(false, true), body)
+  assert.equal(page.elapsed(), 4_000)
 })
