@@ -160,10 +160,21 @@ function pageState() {
   return `${why} [${location.host}${location.pathname} · คำตอบเดิม ${responses().length} · ช่องพิมพ์ rich-textarea ${document.querySelectorAll('rich-textarea').length} · contenteditable ${editable} · "${document.title.slice(0, 40)}"]`
 }
 
-const NARRATION_END = '[[END_NARRATION]]'
-function narrationBody(text) {
-  if (!text.endsWith('\n' + NARRATION_END)) return ''
-  return text.slice(0, -NARRATION_END.length).trim()
+function narrationBody(text, marker) {
+  const ending = text.replace(/[\s\u200b-\u200f\ufeff]+$/u, '')
+  if (!ending.endsWith(marker)) return ''
+  return ending.slice(0, -marker.length).trim()
+}
+
+function markedNarration(marker) {
+  // Gemini บางหน้าวางข้อความตอบไว้นอก model-response
+  const boxes = document.querySelectorAll('message-content, [id^="model-response-message-content"], .model-response-text')
+  for (const box of [...boxes].reverse()) {
+    if (!box.getClientRects().length || box.closest('user-query, rich-textarea, [contenteditable="true"], model-thoughts')) continue
+    const text = box.innerText?.trim() ?? ''
+    if (narrationBody(text, marker)) return text
+  }
+  return ''
 }
 
 async function runPrompt(prompt, { newChat = true, attachments: images, expectTopicTable = false, expectNarration = false } = {}) {
@@ -173,8 +184,9 @@ async function runPrompt(prompt, { newChat = true, attachments: images, expectTo
   }
   if (signedOut()) throw new Error(NOT_SIGNED_IN)
   if (newChat) await startNewChat()
-  if (expectNarration) {
-    prompt += '\n\nเมื่อเขียนบทพากย์และรายการคำอ่าน (ถ้ามี) ครบแล้ว ให้ใส่ ' + NARRATION_END +
+  const narrationEnd = expectNarration ? '[[END_NARRATION_' + crypto.randomUUID() + ']]' : ''
+  if (narrationEnd) {
+    prompt += '\n\nเมื่อเขียนบทพากย์และรายการคำอ่าน (ถ้ามี) ครบแล้ว ให้ใส่ ' + narrationEnd +
       ' ตรงตามนี้บนบรรทัดสุดท้ายแยกต่างหาก โดยไม่ใส่ Markdown หรือข้อความหลังบรรทัดนี้'
   }
   await fillPrompt(prompt, images)
@@ -197,7 +209,7 @@ async function runPrompt(prompt, { newChat = true, attachments: images, expectTo
   }
   guard()
   if (!sent) throw new Error('ส่งข้อความไป Gemini ไม่สำเร็จ — ดูที่แท็บ Gemini แล้วสั่งใหม่')
-  return waitForResponse(newResponses, expectTopicTable, oldTables, expectNarration)
+  return waitForResponse(newResponses, expectTopicTable, oldTables, narrationEnd)
 }
 
 // Gemini อาจแยกตารางออกจาก message-content หรือไม่ใส่คอลัมน์ลำดับ
@@ -224,7 +236,7 @@ function readTopicTable(oldTables) {
   return lines.join('\n')
 }
 
-async function waitForResponse(newResponses, expectTopicTable, oldTables, expectNarration = false) {
+async function waitForResponse(newResponses, expectTopicTable, oldTables, narrationEnd = '') {
   // ตอบจบ = ปุ่มคัดลอกโผล่ + ไม่มีปุ่มหยุด + ข้อความนิ่ง 4 วิ (โหมดคิดพิมพ์เป็นช่วงๆ)
   const STABLE_MS = 4000
   let lastText = ''
@@ -232,7 +244,8 @@ async function waitForResponse(newResponses, expectTopicTable, oldTables, expect
   let textChangedAt = stableSince
   await waitFor(() => {
     const last = newResponses().at(-1)
-    const current = (expectTopicTable && readTopicTable(oldTables)) || responseText(last)
+    const marked = narrationEnd ? markedNarration(narrationEnd) : ''
+    const current = marked || (expectTopicTable && readTopicTable(oldTables)) || responseText(last)
     if (current !== lastText) textChangedAt = Date.now()
     const stop = stopButton()
     if (current !== lastText || stop) {
@@ -243,22 +256,22 @@ async function waitForResponse(newResponses, expectTopicTable, oldTables, expect
     if (failed && !stop && Date.now() - stableSince > 6000) throw new Error(failed)
     // ตารางหัวข้อที่ครบและนิ่งแล้วใช้ได้ แม้ UI ไม่แสดงปุ่มคัดลอกหรือปุ่มหยุดค้าง
     if (expectTopicTable && Date.now() - textChangedAt >= 15_000 && bridgeHelpers.hasCompleteTopicTable(current)) return true
-    if (expectNarration && narrationBody(current) && Date.now() - textChangedAt >= STABLE_MS) return true
-    return finished(last) && current && current !== NARRATION_END && Date.now() - stableSince >= STABLE_MS
-  }, { timeout: (expectTopicTable ? 5 : 20) * 60_000, interval: 1000, label: expectTopicTable ? 'Gemini ส่งตารางหัวข้อ' : expectNarration ? 'Gemini เขียนบทพากย์จบ' : 'Gemini ตอบจบ' }).catch(err => {
+    if (narrationEnd && narrationBody(current, narrationEnd) && Date.now() - textChangedAt >= STABLE_MS) return true
+    return finished(last) && current && current !== narrationEnd && Date.now() - stableSince >= STABLE_MS
+  }, { timeout: (expectTopicTable ? 5 : 20) * 60_000, interval: 1000, label: expectTopicTable ? 'Gemini ส่งตารางหัวข้อ' : narrationEnd ? 'Gemini เขียนบทพากย์จบ' : 'Gemini ตอบจบ' }).catch(err => {
     if (expectTopicTable && err.message.includes('Gemini ส่งตารางหัวข้อ')) {
       const table = latestTopicTable(oldTables)
       const size = table ? table.rows.length + ' แถว × ' + (table.rows[0]?.cells.length ?? 0) + ' ช่อง' : 'ไม่พบตารางใหม่'
       throw new Error(err.message + ' (พบคำตอบ ' + newResponses().length + ' ชุด · ' + size + ' · อ่านได้ ' + lastText.length + ' ตัวอักษร)')
     }
-    if (expectNarration && err.message.includes('Gemini เขียนบทพากย์จบ')) {
+    if (narrationEnd && err.message.includes('Gemini เขียนบทพากย์จบ')) {
       throw new Error(err.message + ' (พบคำตอบ ' + newResponses().length + ' ชุด · อ่านได้ ' + lastText.length +
         ' ตัวอักษร · ปุ่มหยุด ' + (stopButton() ? 'ยังแสดง' : 'ไม่แสดง') + ')')
     }
     throw err
   })
 
-  const text = (expectNarration && narrationBody(lastText)) || lastText
+  const text = (narrationEnd && narrationBody(lastText, narrationEnd)) || lastText
   if (!text) throw new Error('ข้อความตอบกลับของ Gemini ว่าง')
   const failed = geminiError(text)
   if (failed) throw new Error(failed)
