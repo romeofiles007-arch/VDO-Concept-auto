@@ -106,10 +106,10 @@ async function askWriter(prompt, options) {
   const writer = selectedWriter()
   if (writer.agent === 'chatgpt') return askChatGPT(prompt, undefined, options)
   if (writer.agent === 'gemini-api' && !clip?.writerHasKey) throw new Error('ใส่ Gemini API key ในเมนูหัวข้อและบทก่อน')
-  return askGemini(writer, applyAiInstructions(prompt, await aiNotes.flush()))
+  return askGemini(writer, applyAiInstructions(prompt, await aiNotes.flush()), options)
 }
 
-async function askGemini(writer, prompt, attachments) {
+async function askGemini(writer, prompt, { attachments, expectTopicTable = false } = {}) {
   stopIfRequested()
   const controller = new AbortController()
   writerRequest = controller
@@ -117,7 +117,7 @@ async function askGemini(writer, prompt, attachments) {
   try {
     app = await localApp()
     controller.signal.throwIfAborted()
-    const job = await api(app, '/enqueue', { agent: writer.agent, kind: 'prompt', payload: { prompt, newChat: true, attachments } })
+    const job = await api(app, '/enqueue', { agent: writer.agent, kind: 'prompt', payload: { prompt, newChat: true, attachments, expectTopicTable } })
     id = job.id
     chrome.runtime.sendMessage({ type: 'WAKE' }).catch(() => {})
     const deadline = Date.now() + 25 * 60_000
@@ -154,7 +154,7 @@ async function askChatGPT(prompt, attachments, options) {
   } catch (err) {
     if (stopRequested || !chatQuotaReached(err.message)) throw err
     fallbackActive = true
-    return await askGemini(writerOf('gemini-web'), prompt, attachments)
+    return await askGemini(writerOf('gemini-web'), prompt, { ...options, attachments })
   } finally {
     fallbackActive = false
     await chrome.storage.session.set({ chatAskUntil: 0 }).catch(() => {})

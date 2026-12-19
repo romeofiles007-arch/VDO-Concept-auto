@@ -166,5 +166,11 @@ function pasteFiles(el, attachments) {
   return true
 }
 
-globalThis.bridgeHelpers = { waitFor, waitStable, typeInto, pressEnter, urlToBase64, sleep, toBridge, heartbeat, pasteFiles }
+// สำหรับขั้นหาหัวข้อแบบทำทีละขั้น ให้รับตารางครบห้าแถวได้แม้เว็บไม่แสดงแถบปุ่ม
+function hasCompleteTopicTable(text) {
+  const rows = [...text.matchAll(/^\|?[^\S\r\n]*([1-5])[^\S\r\n]*[|\t][^\S\r\n]*([^|\t\r\n]+)[|\t]([^|\t\r\n]+?)[^\S\r\n]*\|?[^\S\r\n]*$/gm)]
+  return rows.length === 5 && rows.every((row, index) => Number(row[1]) === index + 1 && row[2].trim() && row[3].trim())
+}
+
+globalThis.bridgeHelpers = { waitFor, waitStable, typeInto, pressEnter, urlToBase64, sleep, toBridge, heartbeat, pasteFiles, hasCompleteTopicTable }
 })()

@@ -160,7 +160,7 @@ function pageState() {
   return `${why} [${location.host}${location.pathname} · คำตอบเดิม ${responses().length} · ช่องพิมพ์ rich-textarea ${document.querySelectorAll('rich-textarea').length} · contenteditable ${editable} · "${document.title.slice(0, 40)}"]`
 }
 
-async function runPrompt(prompt, { newChat = true, attachments: images } = {}) {
+async function runPrompt(prompt, { newChat = true, attachments: images, expectTopicTable = false } = {}) {
   // หน้าโหลดเสร็จแล้วยังไม่ล็อกอิน → บอกเลย ไม่ต้องรอหาช่องพิมพ์ 40 วิ
   if (await waitFor(() => editor() || (document.readyState === 'complete' && signedOut() && document.querySelector('a, button')), { timeout: 20_000, label: 'หน้า Gemini' }).then(() => !editor() && signedOut(), () => signedOut())) {
     throw new Error(NOT_SIGNED_IN)
@@ -186,22 +186,30 @@ async function runPrompt(prompt, { newChat = true, attachments: images } = {}) {
   }
   guard()
   if (!sent) throw new Error('ส่งข้อความไป Gemini ไม่สำเร็จ — ดูที่แท็บ Gemini แล้วสั่งใหม่')
+  return waitForResponse(newResponses, expectTopicTable)
+}
 
+async function waitForResponse(newResponses, expectTopicTable) {
   // ตอบจบ = ปุ่มคัดลอกโผล่ + ไม่มีปุ่มหยุด + ข้อความนิ่ง 4 วิ (โหมดคิดพิมพ์เป็นช่วงๆ)
   const STABLE_MS = 4000
   let lastText = ''
   let stableSince = Date.now()
+  let textChangedAt = stableSince
   await waitFor(() => {
     const last = newResponses().at(-1)
     const current = responseText(last)
-    if (current !== lastText || stopButton()) {
+    if (current !== lastText) textChangedAt = Date.now()
+    const stop = stopButton()
+    if (current !== lastText || stop) {
       lastText = current
       stableSince = Date.now()
     }
     const failed = geminiError(current)
-    if (failed && !stopButton() && Date.now() - stableSince > 6000) throw new Error(failed)
+    if (failed && !stop && Date.now() - stableSince > 6000) throw new Error(failed)
+    // ตารางหัวข้อที่ครบและนิ่งแล้วใช้ได้ แม้ UI ไม่แสดงปุ่มคัดลอกหรือปุ่มหยุดค้าง
+    if (expectTopicTable && Date.now() - textChangedAt >= 15_000 && bridgeHelpers.hasCompleteTopicTable(current)) return true
     return finished(last) && current && Date.now() - stableSince >= STABLE_MS
-  }, { timeout: 20 * 60_000, interval: 1000, label: 'Gemini ตอบจบ' })
+  }, { timeout: (expectTopicTable ? 5 : 20) * 60_000, interval: 1000, label: expectTopicTable ? 'Gemini ส่งตารางหัวข้อ' : 'Gemini ตอบจบ' })
 
   const text = responseText(newResponses().at(-1))
   if (!text) throw new Error('ข้อความตอบกลับของ Gemini ว่าง')

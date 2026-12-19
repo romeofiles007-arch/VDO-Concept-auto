@@ -193,12 +193,6 @@ async function clearComposer(input) {
   if (left) throw new Error(`ช่องพิมพ์ของ ChatGPT มีไฟล์แนบค้างอยู่ ${left} ไฟล์ที่เอาออกไม่ได้ — ลบในแท็บ ChatGPT เองแล้วสั่งใหม่`)
 }
 
-// สำหรับขั้นหาหัวข้อแบบทำทีละขั้น ให้รับตารางครบห้าแถวได้แม้เว็บไม่แสดงแถบปุ่ม
-function hasCompleteTopicTable(text) {
-  const rows = [...text.matchAll(/^\|?[^\S\r\n]*([1-5])[^\S\r\n]*[|\t][^\S\r\n]*([^|\t\r\n]+)[|\t]([^|\t\r\n]+?)[^\S\r\n]*\|?[^\S\r\n]*$/gm)]
-  return rows.length === 5 && rows.every((row, index) => Number(row[1]) === index + 1 && row[2].trim() && row[3].trim())
-}
-
 async function runPrompt(prompt, { newChat = true, attachments = [], expectTopicTable = false } = {}) {
   if (newChat) await startNewChat()
 
@@ -305,7 +299,7 @@ async function runPrompt(prompt, { newChat = true, attachments = [], expectTopic
         // แถบปุ่มใต้คำตอบขึ้นแล้ว (โผล่เมื่อตอบจบเท่านั้น) + ข้อความนิ่ง 15 วิ = จบ แม้ปุ่มหยุดค้าง
         const quietSec = Math.round((Date.now() - textSince) / 1000)
         if (done && current && quietSec >= DONE_QUIET_SEC) return (fallback = 'แถบปุ่มขึ้นแล้วแต่ปุ่มหยุดยังค้าง'), true
-        if (expectTopicTable && quietSec >= DONE_QUIET_SEC && hasCompleteTopicTable(current)) {
+        if (expectTopicTable && quietSec >= DONE_QUIET_SEC && bridgeHelpers.hasCompleteTopicTable(current)) {
           fallback = 'ตารางหัวข้อครบห้าแถวและข้อความหยุดเปลี่ยนแล้ว'
           return true
         }

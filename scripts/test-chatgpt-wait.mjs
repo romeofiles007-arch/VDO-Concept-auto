@@ -15,6 +15,7 @@ import vm from 'node:vm'
 
 const EXT = fileURLToPath(new URL('../extension/', import.meta.url))
 const source = readFileSync(EXT + 'content-chatgpt.js', 'utf8')
+const commonSrc = readFileSync(EXT + 'content-common.js', 'utf8')
 const selectorsSrc = readFileSync(EXT + 'selectors.js', 'utf8')
 
 // ── DOM จำลองแบบเล็กที่สุด: element ประกาศเองว่าตรง selector ไหน ──
@@ -230,6 +231,8 @@ async function run(page, { prompt = 'นี่คือ prompt ทดสอบ�
   })
   ctx.globalThis = ctx
   vm.runInContext(`${selectorsSrc}\nglobalThis.SELECTORS = SELECTORS; globalThis.pick = pick; globalThis.pickAll = typeof pickAll === 'function' ? pickAll : undefined`, ctx)
+  vm.runInContext(commonSrc, ctx)
+  Object.assign(ctx.bridgeHelpers, helpers)
   vm.runInContext(source, ctx)
   const started = page.now()
   if (manualTopics) {
